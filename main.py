@@ -279,7 +279,7 @@ def build_and_upload(mode_name, video_data, is_shorts):
             "categoryId": "27"
         },
         "status": {
-            "privacyStatus": "public",
+            "privacyStatus": "private",
             "containsSyntheticMedia": True
         }
     }
