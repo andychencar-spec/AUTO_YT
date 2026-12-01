@@ -15,14 +15,12 @@ from googleapiclient.http import MediaFileUpload
 
 STYLE_PROMPT = "minimalist editorial illustration, dark moody atmosphere, subtle golden and cyan rim lighting, clean vector aesthetic, 8k, no text"
 
-# 1. 讀取歷史主題避免重複
 history_file = "history.txt"
 past_topics = ""
 if os.path.exists(history_file):
     with open(history_file, "r", encoding="utf-8") as f:
         past_topics = f.read().strip()
 
-# 2. 初始化 Gemini 並自動挑選可用模型生成雙腳本
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
 prompt = f"""
@@ -58,7 +56,6 @@ prompt = f"""
 }}
 """
 
-# 自動篩選支援文字生成的新版免費模型，跳過已停用版本並自動輪詢直到成功
 candidate_models = [
     m.name for m in client.models.list()
     if "flash" in m.name.lower()
@@ -85,7 +82,6 @@ if response is None:
 raw_json = response.text.strip().removeprefix("```json").removesuffix("```").strip()
 all_data = json.loads(raw_json)
 
-# 3. 語音合成與精準字幕時間軸函式
 async def tts_with_subs(text, audio_path, srt_path):
     communicate = edge_tts.Communicate(text, "zh-TW-YunJheNeural", rate="+5%")
     submaker = edge_tts.SubMaker()
@@ -110,7 +106,6 @@ def format_srt_time(seconds):
     ms = int(round((seconds - int(seconds)) * 1000))
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
-# 4. 建立 YouTube API 連線
 creds = Credentials(
     token=None,
     refresh_token=os.environ["YT_REFRESH_TOKEN"],
@@ -120,5 +115,98 @@ creds = Credentials(
 )
 youtube = build("youtube", "v3", credentials=creds)
 
-# 5. 核心產片與上傳函式
 def build_and_upload(mode_name, video_data, is_shorts):
+    print(f"=== 開始製作 [{mode_name}]：{video_data['title']} ===")
+    width, height = (1080, 1920) if is_shorts else (1920, 1080)
+    video_clips = []
+    full_srt_lines = []
+    time_offset = 0.0
+    srt_index = 1
+
+    for idx, scene in enumerate(video_data["scenes"]):
+        audio_path = f"{mode_name}_voice_{idx}.mp3"
+        srt_path = f"{mode_name}_sub_{idx}.srt"
+        img_path = f"{mode_name}_img_{idx}.jpg"
+
+        asyncio.run(tts_with_subs(scene["narration"], audio_path, srt_path))
+        voice_clip = AudioFileClip(audio_path)
+        dur = voice_clip.duration
+
+        if os.path.exists(srt_path):
+            with open(srt_path, "r", encoding="utf-8") as f:
+                blocks = f.read().strip().split("\n\n")
+                for b in blocks:
+                    lines = b.split("\n")
+                    if len(lines) >= 3 and "-->" in lines[1]:
+                        start_s, end_s = lines[1].split(" --> ")
+                        new_start = format_srt_time(parse_srt_time(start_s) + time_offset)
+                        new_end = format_srt_time(parse_srt_time(end_s) + time_offset)
+                        full_srt_lines.append(f"{srt_index}\n{new_start} --> {new_end}\n{lines[2]}\n")
+                        srt_index += 1
+        time_offset += dur
+
+        full_img_prompt = urllib.parse.quote(f"{scene['image_prompt']}, {STYLE_PROMPT}")
+        seed_offset = 500 if is_shorts else 100
+        img_url = f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){full_img_prompt}?width={width}&height={height}&seed={idx+seed_offset}&nologo=true"
+        img_data = requests.get(img_url, timeout=60).content
+        with open(img_path, "wb") as f:
+            f.write(img_data)
+
+        img_clip = (
+            ImageClip(img_path)
+            .set_duration(dur)
+            .resize(lambda t: 1 + 0.03 * (t / dur))
+            .crop(x_center=width/2, y_center=height/2, width=width, height=height)
+            .set_audio(voice_clip)
+        )
+        video_clips.append(img_clip)
+
+    srt_file = f"{mode_name}_final.srt"
+    raw_mp4 = f"{mode_name}_raw.mp4"
+    final_mp4 = f"{mode_name}_output.mp4"
+
+    with open(srt_file, "w", encoding="utf-8") as f:
+        f.write("\n".join(full_srt_lines))
+
+    merged_video = concatenate_videoclips(video_clips, method="compose")
+    total_dur = merged_video.duration
+
+    if os.path.exists("bgm.mp3"):
+        bgm = AudioFileClip("bgm.mp3")
+        bgm_looped = afx.audio_loop(bgm, duration=total_dur).volumex(0.12)
+        final_audio = CompositeAudioClip([merged_video.audio, bgm_looped])
+        merged_video = merged_video.set_audio(final_audio)
+
+    merged_video.write_videofile(raw_mp4, fps=24, codec="libx264", audio_codec="aac")
+
+    font_size = 18 if is_shorts else 22
+    margin_v = 75 if is_shorts else 35
+    subtitle_style = f"FontName=Noto Sans CJK TC,FontSize={font_size},PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV={margin_v}"
+
+    os.system(f'ffmpeg -y -i {raw_mp4} -vf "subtitles={srt_file}:force_style=\'{subtitle_style}\'" -c:a copy {final_mp4}')
+
+    request_body = {
+        "snippet": {
+            "title": video_data["title"][:100],
+            "description": video_data["description"],
+            "categoryId": "27"
+        },
+        "status": {
+            "privacyStatus": "private",
+            "containsSyntheticMedia": True
+        }
+    }
+
+    media = MediaFileUpload(final_mp4, chunksize=-1, resumable=True)
+    res = youtube.videos().insert(part="snippet,status", body=request_body, media_body=media).execute()
+    print(f"=== [{mode_name}] 上傳成功！影片 ID: {res['id']} ===")
+    return res["id"]
+
+long_id = build_and_upload("long", all_data["long_video"], is_shorts=False)
+all_data["shorts_video"]["description"] += f"\n\n完整版深度解析請看：[https://www.youtube.com/watch?v=](https://www.youtube.com/watch?v=){long_id}"
+build_and_upload("shorts", all_data["shorts_video"], is_shorts=True)
+
+with open(history_file, "a", encoding="utf-8") as f:
+    f.write(f"- {all_data['topic_summary']}\n")
+
+print("DONE!")
