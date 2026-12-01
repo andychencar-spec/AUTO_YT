@@ -232,9 +232,8 @@ def build_and_upload(mode_name, video_data, is_shorts):
     merged_video.write_videofile(raw_mp4, fps=60, codec="libx264", audio_codec="aac", bitrate="16000k")
 
     font_size = 18 if is_shorts else 22
-    margin_v = 75 if is_shorts else 35
+    margin_v = 95 if is_shorts else 45
     subtitle_style = f"FontName=Noto Sans CJK TC,FontSize={font_size},PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV={margin_v}"
-
     os.system(f'ffmpeg -y -i {raw_mp4} -vf "subtitles={srt_file}:force_style=\'{subtitle_style}\'" -c:a copy {final_mp4}')
 
     request_body = {
