@@ -272,7 +272,7 @@ def build_and_upload(mode_name, video_data, is_shorts):
 
     os.system(f'ffmpeg -y -i {raw_mp4} -vf "subtitles={srt_file}:force_style=\'{subtitle_style}\'" -c:a copy {final_mp4}')
 
-    request_body = {
+   request_body = {
         "snippet": {
             "title": video_data["title"][:100],
             "description": video_data["description"],
@@ -280,7 +280,8 @@ def build_and_upload(mode_name, video_data, is_shorts):
         },
         "status": {
             "privacyStatus": "private",
-            "containsSyntheticMedia": True
+            "containsSyntheticMedia": True,
+            "selfDeclaredMadeForKids": False
         }
     }
 
