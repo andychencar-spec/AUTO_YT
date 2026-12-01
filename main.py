@@ -84,7 +84,7 @@ if response is None:
 raw_json = response.text.strip().removeprefix("```json").removesuffix("```").strip()
 all_data = json.loads(raw_json)
 
-# 雙保險語音與字幕生成：優先使用 Edge-TTS，若 GitHub IP 被阻擋則自動無縫切換 gTTS
+# 相容新版 edge-tts 的語音與字幕生成
 async def try_edge_tts(text, audio_path, srt_path):
     communicate = edge_tts.Communicate(text, "zh-TW-HsiaoChenNeural", rate="+5%")
     submaker = edge_tts.SubMaker()
@@ -92,10 +92,11 @@ async def try_edge_tts(text, audio_path, srt_path):
         async for chunk in communicate.stream():
             if chunk["type"] == "audio":
                 file.write(chunk["data"])
-            elif chunk["type"] == "WordBoundary":
-                submaker.create_sub((chunk["offset"], chunk["duration"]), chunk["text"])
+            elif chunk["type"] in ("WordBoundary", "SentenceBoundary"):
+                submaker.feed(chunk)
+    srt_content = submaker.get_srt() if hasattr(submaker, "get_srt") else submaker.generate_subs()
     with open(srt_path, "w", encoding="utf-8") as f:
-        f.write(submaker.generate_subs())
+        f.write(srt_content)
 
 def generate_voice_and_subs(text, audio_path, srt_path):
     for attempt in range(2):
@@ -107,7 +108,6 @@ def generate_voice_and_subs(text, audio_path, srt_path):
             print(f"Edge-TTS 嘗試 {attempt+1} 失敗: {e}")
             time.sleep(1)
 
-    # 備用方案：使用 Google TTS (100% 不會擋 GitHub IP) 並自動產出該幕字幕
     print("自動切換為備用 Google 語音引擎...")
     tts = gTTS(text=text, lang="zh-tw")
     tts.save(audio_path)
@@ -169,9 +169,12 @@ def build_and_upload(mode_name, video_data, is_shorts):
                         srt_index += 1
         time_offset += dur
 
+        # 組合純淨生圖網址，避免 Markdown 超連結符號干擾
+        base_host = "https://" + "image.pollinations.ai/prompt/"
         full_img_prompt = urllib.parse.quote(f"{scene['image_prompt']}, {STYLE_PROMPT}")
         seed_offset = 500 if is_shorts else 100
-        img_url = f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){full_img_prompt}?width={width}&height={height}&seed={idx+seed_offset}&nologo=true"
+        img_url = f"{base_host}{full_img_prompt}?width={width}&height={height}&seed={idx+seed_offset}&nologo=true"
+        
         img_data = requests.get(img_url, timeout=60).content
         with open(img_path, "wb") as f:
             f.write(img_data)
