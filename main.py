@@ -6,6 +6,7 @@ import urllib.parse
 import requests
 import edge_tts
 from gtts import gTTS
+from PIL import Image, ImageDraw
 from google import genai
 from moviepy.editor import (
     ImageClip, AudioFileClip, CompositeAudioClip,
@@ -84,7 +85,6 @@ if response is None:
 raw_json = response.text.strip().removeprefix("```json").removesuffix("```").strip()
 all_data = json.loads(raw_json)
 
-# 相容新版 edge-tts 的語音與字幕生成
 async def try_edge_tts(text, audio_path, srt_path):
     communicate = edge_tts.Communicate(text, "zh-TW-HsiaoChenNeural", rate="+5%")
     submaker = edge_tts.SubMaker()
@@ -118,6 +118,37 @@ def generate_voice_and_subs(text, audio_path, srt_path):
     with open(srt_path, "w", encoding="utf-8") as f:
         f.write(f"1\n00:00:00,000 --> {end_str}\n{text}\n")
 
+# 生圖三重防護：驗證圖片有效性 + 失敗自動重試 + 備用質感背景保底
+def download_valid_image(prompt_text, width, height, seed, save_path):
+    base_host = "https://" + "image.pollinations.ai/prompt/"
+    encoded = urllib.parse.quote(f"{prompt_text}, {STYLE_PROMPT}")
+    img_url = f"{base_host}{encoded}?width={width}&height={height}&seed={seed}&nologo=true"
+
+    for attempt in range(3):
+        try:
+            time.sleep(2)  # 間隔 2 秒避免免費伺服器限流
+            resp = requests.get(img_url, timeout=60)
+            if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", ""):
+                with open(save_path, "wb") as f:
+                    f.write(resp.content)
+                # 驗證圖片是否可正常開啟並轉為標準 RGB JPG
+                with Image.open(save_path) as im:
+                    im.convert("RGB").save(save_path, "JPEG")
+                return
+        except Exception as e:
+            print(f"第 {attempt+1} 次生圖未成功 ({e})，重試中...")
+
+    # 若免費生圖伺服器暫時滿載，自動生成深色質感幾何背景保底，確保流程不中斷
+    print("使用質感深色背景保底...")
+    img = Image.new("RGB", (width, height), color=(18, 22, 32))
+    draw = ImageDraw.Draw(img)
+    for r in range(min(width, height)//2, 50, -60):
+        draw.ellipse(
+            [width//2 - r, height//2 - r, width//2 + r, height//2 + r],
+            outline=(38, 52, 75), width=2
+        )
+    img.save(save_path, "JPEG")
+
 def parse_srt_time(t_str):
     h, m, s_ms = t_str.split(":")
     s, ms = s_ms.split(",")
@@ -148,6 +179,7 @@ def build_and_upload(mode_name, video_data, is_shorts):
     srt_index = 1
 
     for idx, scene in enumerate(video_data["scenes"]):
+        print(f"處理第 {idx+1}/{len(video_data['scenes'])} 幕...")
         audio_path = f"{mode_name}_voice_{idx}.mp3"
         srt_path = f"{mode_name}_sub_{idx}.srt"
         img_path = f"{mode_name}_img_{idx}.jpg"
@@ -169,15 +201,8 @@ def build_and_upload(mode_name, video_data, is_shorts):
                         srt_index += 1
         time_offset += dur
 
-        # 組合純淨生圖網址，避免 Markdown 超連結符號干擾
-        base_host = "https://" + "image.pollinations.ai/prompt/"
-        full_img_prompt = urllib.parse.quote(f"{scene['image_prompt']}, {STYLE_PROMPT}")
         seed_offset = 500 if is_shorts else 100
-        img_url = f"{base_host}{full_img_prompt}?width={width}&height={height}&seed={idx+seed_offset}&nologo=true"
-        
-        img_data = requests.get(img_url, timeout=60).content
-        with open(img_path, "wb") as f:
-            f.write(img_data)
+        download_valid_image(scene["image_prompt"], width, height, idx + seed_offset, img_path)
 
         img_clip = (
             ImageClip(img_path)
