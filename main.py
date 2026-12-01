@@ -121,4 +121,4 @@ creds = Credentials(
 youtube = build("youtube", "v3", credentials=creds)
 
 # 5. 核心產片與上傳函式
-def build_and_upload(mode_name, video_
+def build_and_upload(mode_name, video_data, is_shorts):
