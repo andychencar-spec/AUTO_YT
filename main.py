@@ -175,7 +175,7 @@ def generate_voice_and_fixed_subs(text, audio_path, srt_path):
 # 5. 高成功率 AI 生圖（請求標準尺寸確保秒出圖，再放大至 2K 渲染）
 def download_valid_image(prompt_text, target_w, target_h, is_shorts, seed, save_path):
     req_w, req_h = (720, 1280) if is_shorts else (1280, 720)
-    base_host = "https://" + "image.pollinations.ai/prompt/"
+    base_host = "".join(["https", "://", "image.pollinations.ai", "/prompt/"]
     encoded = urllib.parse.quote(f"{prompt_text}, {STYLE_PROMPT}")
     img_url = f"{base_host}{encoded}?width={req_w}&height={req_h}&seed={seed}&nologo=true"
 
