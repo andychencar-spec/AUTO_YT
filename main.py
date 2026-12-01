@@ -1,6 +1,7 @@
 import os
 import json
 import time
+import random
 import asyncio
 import urllib.parse
 import requests
@@ -16,26 +17,59 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
-STYLE_PROMPT = "minimalist editorial illustration, dark moody atmosphere, subtle golden and cyan rim lighting, clean vector aesthetic, 8k, no text"
+# 1. 多元知識領域庫與對應專屬視覺畫風
+TOPIC_NICHES = [
+    {
+        "niche": "商業心理學、認知偏誤與人類行為決策解析",
+        "style": "minimalist editorial illustration, dark moody atmosphere, subtle golden and cyan rim lighting, clean vector aesthetic, 8k, no text"
+    },
+    {
+        "niche": "經典商業案例拆解、品牌逆轉勝策略與商業模式分析",
+        "style": "modern sleek corporate architectural illustration, dramatic chiaroscuro lighting, deep navy and warm gold palette, 8k, no text"
+    },
+    {
+        "niche": "人工智慧前沿趨勢、未來科技解析與改變世界的創新技術",
+        "style": "futuristic sci-fi concept art, holographic glowing cyan and violet data streams, dark sleek tech environment, 8k, no text"
+    },
+    {
+        "niche": "世界冷門歷史秘辛、真實歷史懸案與改變人類文明的關鍵轉折",
+        "style": "dramatic historical oil painting style, cinematic museum lighting, rich dark shadows, antique gold and crimson tones, 8k, no text"
+    },
+    {
+        "niche": "生活中的經濟學效應、賽局理論與反直覺的財富思維",
+        "style": "abstract geometric conceptual art, surreal minimalist composition, dark slate background with emerald and gold accents, 8k, no text"
+    },
+    {
+        "niche": "腦科學奧秘、演化生物學與令人驚訝的跨學科科學冷知識",
+        "style": "detailed scientific visualization art, glowing bioluminescent neural and cosmic textures, deep obsidian background, 8k, no text"
+    }
+]
 
+selected_topic = random.choice(TOPIC_NICHES)
+CURRENT_NICHE = selected_topic["niche"]
+STYLE_PROMPT = selected_topic["style"]
+print(f"今日隨機抽中領域：{CURRENT_NICHE}")
+
+# 2. 讀取歷史主題避免重複
 history_file = "history.txt"
 past_topics = ""
 if os.path.exists(history_file):
     with open(history_file, "r", encoding="utf-8") as f:
         past_topics = f.read().strip()
 
+# 3. 初始化 Gemini 並自動挑選可用模型生成雙腳本
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
 prompt = f"""
-你是一位專業的知識型 YouTube 頻道編劇（專攻商業心理學、認知偏誤與人類行為深度解析）。
-請針對同一個全新主題，同時規劃「1支完整長影片（約3分鐘）」與「1支精華導流 Shorts（約45秒）」。
+你是一位專業的知識型 YouTube 頻道編劇，本集負責的專屬主題領域為：【{CURRENT_NICHE}】。
+請針對該領域挑選一個極具吸引力、反常識或發人深省的全新主題，同時規劃「1支完整長影片（約3分鐘）」與「1支精華導流 Shorts（約45秒）」。
 
 【絕對禁止重複以下已經拍攝過的主題】：
 {past_topics if past_topics else "目前無歷史紀錄"}
 
 請嚴格輸出合法的 JSON 格式，不要包含 ```json 標記，結構如下：
 {{
-  "topic_summary": "一句話主題摘要（用於寫入歷史紀錄）",
+  "topic_summary": "一句話主題摘要（格式：[領域] 主題名稱，用於寫入歷史紀錄）",
   "long_video": {{
     "title": "吸引人深度點擊的繁體中文長影片標題",
     "description": "完整長影片的重點摘要與相關標籤",
@@ -85,6 +119,7 @@ if response is None:
 raw_json = response.text.strip().removeprefix("```json").removesuffix("```").strip()
 all_data = json.loads(raw_json)
 
+# 4. 雙保險語音與字幕生成
 async def try_edge_tts(text, audio_path, srt_path):
     communicate = edge_tts.Communicate(text, "zh-TW-HsiaoChenNeural", rate="+5%")
     submaker = edge_tts.SubMaker()
@@ -118,7 +153,7 @@ def generate_voice_and_subs(text, audio_path, srt_path):
     with open(srt_path, "w", encoding="utf-8") as f:
         f.write(f"1\n00:00:00,000 --> {end_str}\n{text}\n")
 
-# 生圖三重防護：驗證圖片有效性 + 失敗自動重試 + 備用質感背景保底
+# 5. 生圖三重防護
 def download_valid_image(prompt_text, width, height, seed, save_path):
     base_host = "https://" + "image.pollinations.ai/prompt/"
     encoded = urllib.parse.quote(f"{prompt_text}, {STYLE_PROMPT}")
@@ -126,19 +161,17 @@ def download_valid_image(prompt_text, width, height, seed, save_path):
 
     for attempt in range(3):
         try:
-            time.sleep(2)  # 間隔 2 秒避免免費伺服器限流
+            time.sleep(2)
             resp = requests.get(img_url, timeout=60)
             if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", ""):
                 with open(save_path, "wb") as f:
                     f.write(resp.content)
-                # 驗證圖片是否可正常開啟並轉為標準 RGB JPG
                 with Image.open(save_path) as im:
                     im.convert("RGB").save(save_path, "JPEG")
                 return
         except Exception as e:
             print(f"第 {attempt+1} 次生圖未成功 ({e})，重試中...")
 
-    # 若免費生圖伺服器暫時滿載，自動生成深色質感幾何背景保底，確保流程不中斷
     print("使用質感深色背景保底...")
     img = Image.new("RGB", (width, height), color=(18, 22, 32))
     draw = ImageDraw.Draw(img)
@@ -161,15 +194,17 @@ def format_srt_time(seconds):
     ms = int(round((seconds - int(seconds)) * 1000))
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
+# 6. 建立 YouTube API 連線
 creds = Credentials(
     token=None,
     refresh_token=os.environ["YT_REFRESH_TOKEN"],
-    token_uri="https://" + "oauth2.googleapis.com/token",
+    token_uri="https://" + "[oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)",
     client_id=os.environ["YT_CLIENT_ID"],
     client_secret=os.environ["YT_CLIENT_SECRET"]
 )
 youtube = build("youtube", "v3", credentials=creds)
 
+# 7. 核心產片與上傳函式（2K 60fps 規格）
 def build_and_upload(mode_name, video_data, is_shorts):
     print(f"=== 開始製作 [{mode_name}]：{video_data['title']} ===")
     width, height = (1440, 2560) if is_shorts else (2560, 1440)
@@ -234,6 +269,7 @@ def build_and_upload(mode_name, video_data, is_shorts):
     font_size = 18 if is_shorts else 22
     margin_v = 95 if is_shorts else 45
     subtitle_style = f"FontName=Noto Sans CJK TC,FontSize={font_size},PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV={margin_v}"
+
     os.system(f'ffmpeg -y -i {raw_mp4} -vf "subtitles={srt_file}:force_style=\'{subtitle_style}\'" -c:a copy {final_mp4}')
 
     request_body = {
@@ -253,10 +289,12 @@ def build_and_upload(mode_name, video_data, is_shorts):
     print(f"=== [{mode_name}] 上傳成功！影片 ID: {res['id']} ===")
     return res["id"]
 
+# 8. 依序產出「完整長影片」與「精華 Shorts」
 long_id = build_and_upload("long", all_data["long_video"], is_shorts=False)
 all_data["shorts_video"]["description"] += f"\n\n完整版深度解析請看：[https://www.youtube.com/watch?v=](https://www.youtube.com/watch?v=){long_id}"
 build_and_upload("shorts", all_data["shorts_video"], is_shorts=True)
 
+# 9. 更新歷史紀錄避免未來重複
 with open(history_file, "a", encoding="utf-8") as f:
     f.write(f"- {all_data['topic_summary']}\n")
 
