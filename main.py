@@ -55,8 +55,11 @@ prompt = f"""
   }}
 }}
 """
-
-response = client.models.generate_content(model="gemini-3-flash-preview", contents=prompt)
+# 自動偵測目前帳號可用的免費 Flash 模型，避免名稱過期報錯
+available_models = [m.name for m in client.models.list() if "flash" in m.name.lower() and "image" not in m.name.lower() and "audio" not in m.name.lower()]
+target_model = available_models[0] if available_models else "gemini-2.0-flash"
+print(f"使用模型：{target_model}")
+response = client.models.generate_content(model=target_model, contents=prompt)
 raw_json = response.text.strip().removeprefix("```json").removesuffix("```").strip()
 all_data = json.loads(raw_json)
 
