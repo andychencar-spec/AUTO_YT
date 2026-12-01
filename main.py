@@ -56,7 +56,7 @@ prompt = f"""
 }}
 """
 
-response = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+response = client.models.generate_content(model="gemini-3-flash-preview", contents=prompt)
 raw_json = response.text.strip().removeprefix("```json").removesuffix("```").strip()
 all_data = json.loads(raw_json)
 
