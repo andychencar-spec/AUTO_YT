@@ -157,7 +157,6 @@ def generate_voice_and_fixed_subs(text, audio_path, srt_path):
     total_dur = clip.duration
     clip.close()
 
-    # 依字數比例精準分配單行短句時間軸，讓字幕永遠固定在正下方同一高度
     lines = split_text_to_lines(text, max_chars=15)
     total_chars = sum(len(l) for l in lines)
     curr_t = 0.0
@@ -175,7 +174,7 @@ def generate_voice_and_fixed_subs(text, audio_path, srt_path):
 # 5. 高成功率 AI 生圖（請求標準尺寸確保秒出圖，再放大至 2K 渲染）
 def download_valid_image(prompt_text, target_w, target_h, is_shorts, seed, save_path):
     req_w, req_h = (720, 1280) if is_shorts else (1280, 720)
-    base_host = "".join(["https", "://", "image.pollinations.ai", "/prompt/"]
+    base_host = "".join(["https", "://", "image.pollinations.ai", "/prompt/"])
     encoded = urllib.parse.quote(f"{prompt_text}, {STYLE_PROMPT}")
     img_url = f"{base_host}{encoded}?width={req_w}&height={req_h}&seed={seed}&nologo=true"
 
@@ -194,7 +193,6 @@ def download_valid_image(prompt_text, target_w, target_h, is_shorts, seed, save_
         except Exception as e:
             print(f"第 {attempt+1} 次生圖未成功 ({e})，重試中...")
 
-    # 豐富版質感科技網格星空保底背景
     print("使用質感科技網格背景保底...")
     img = Image.new("RGB", (target_w, target_h), color=(14, 19, 30))
     draw = ImageDraw.Draw(img)
@@ -322,7 +320,8 @@ def build_and_upload(mode_name, video_data, is_shorts):
 
 # 8. 依序產出「完整長影片」與「精華 Shorts」
 long_id = build_and_upload("long", all_data["long_video"], is_shorts=False)
-all_data["shorts_video"]["description"] += f"\n\n完整版深度解析請看：[https://www.youtube.com/watch?v=](https://www.youtube.com/watch?v=){long_id}"
+yt_watch = "".join(["https", "://", "[www.youtube.com](https://www.youtube.com)", "/watch?v="])
+all_data["shorts_video"]["description"] += f"\n\n完整版深度解析請看：{yt_watch}{long_id}"
 build_and_upload("shorts", all_data["shorts_video"], is_shorts=True)
 
 # 9. 更新歷史紀錄避免未來重複
