@@ -172,7 +172,7 @@ youtube = build("youtube", "v3", credentials=creds)
 
 def build_and_upload(mode_name, video_data, is_shorts):
     print(f"=== 開始製作 [{mode_name}]：{video_data['title']} ===")
-    width, height = (1080, 1920) if is_shorts else (1920, 1080)
+    width, height = (1440, 2560) if is_shorts else (2560, 1440)
     video_clips = []
     full_srt_lines = []
     time_offset = 0.0
@@ -229,7 +229,7 @@ def build_and_upload(mode_name, video_data, is_shorts):
         final_audio = CompositeAudioClip([merged_video.audio, bgm_looped])
         merged_video = merged_video.set_audio(final_audio)
 
-    merged_video.write_videofile(raw_mp4, fps=24, codec="libx264", audio_codec="aac")
+    merged_video.write_videofile(raw_mp4, fps=60, codec="libx264", audio_codec="aac", bitrate="16000k")
 
     font_size = 18 if is_shorts else 22
     margin_v = 75 if is_shorts else 35
@@ -244,7 +244,7 @@ def build_and_upload(mode_name, video_data, is_shorts):
             "categoryId": "27"
         },
         "status": {
-            "privacyStatus": "private",
+            "privacyStatus": "public",
             "containsSyntheticMedia": True
         }
     }
