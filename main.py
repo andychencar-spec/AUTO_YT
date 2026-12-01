@@ -1,9 +1,11 @@
 import os
 import json
+import time
 import asyncio
 import urllib.parse
 import requests
 import edge_tts
+from gtts import gTTS
 from google import genai
 from moviepy.editor import (
     ImageClip, AudioFileClip, CompositeAudioClip,
@@ -82,8 +84,9 @@ if response is None:
 raw_json = response.text.strip().removeprefix("```json").removesuffix("```").strip()
 all_data = json.loads(raw_json)
 
-async def tts_with_subs(text, audio_path, srt_path):
-    communicate = edge_tts.Communicate(text, "zh-TW-YunJheNeural", rate="+5%")
+# 雙保險語音與字幕生成：優先使用 Edge-TTS，若 GitHub IP 被阻擋則自動無縫切換 gTTS
+async def try_edge_tts(text, audio_path, srt_path):
+    communicate = edge_tts.Communicate(text, "zh-TW-HsiaoChenNeural", rate="+5%")
     submaker = edge_tts.SubMaker()
     with open(audio_path, "wb") as file:
         async for chunk in communicate.stream():
@@ -93,6 +96,27 @@ async def tts_with_subs(text, audio_path, srt_path):
                 submaker.create_sub((chunk["offset"], chunk["duration"]), chunk["text"])
     with open(srt_path, "w", encoding="utf-8") as f:
         f.write(submaker.generate_subs())
+
+def generate_voice_and_subs(text, audio_path, srt_path):
+    for attempt in range(2):
+        try:
+            asyncio.run(try_edge_tts(text, audio_path, srt_path))
+            if os.path.exists(audio_path) and os.path.getsize(audio_path) > 0:
+                return
+        except Exception as e:
+            print(f"Edge-TTS 嘗試 {attempt+1} 失敗: {e}")
+            time.sleep(1)
+
+    # 備用方案：使用 Google TTS (100% 不會擋 GitHub IP) 並自動產出該幕字幕
+    print("自動切換為備用 Google 語音引擎...")
+    tts = gTTS(text=text, lang="zh-tw")
+    tts.save(audio_path)
+    clip = AudioFileClip(audio_path)
+    dur = clip.duration
+    clip.close()
+    end_str = format_srt_time(dur)
+    with open(srt_path, "w", encoding="utf-8") as f:
+        f.write(f"1\n00:00:00,000 --> {end_str}\n{text}\n")
 
 def parse_srt_time(t_str):
     h, m, s_ms = t_str.split(":")
@@ -128,7 +152,7 @@ def build_and_upload(mode_name, video_data, is_shorts):
         srt_path = f"{mode_name}_sub_{idx}.srt"
         img_path = f"{mode_name}_img_{idx}.jpg"
 
-        asyncio.run(tts_with_subs(scene["narration"], audio_path, srt_path))
+        generate_voice_and_subs(scene["narration"], audio_path, srt_path)
         voice_clip = AudioFileClip(audio_path)
         dur = voice_clip.duration
 
