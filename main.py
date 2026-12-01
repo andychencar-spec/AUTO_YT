@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import random
@@ -21,27 +22,27 @@ from googleapiclient.http import MediaFileUpload
 TOPIC_NICHES = [
     {
         "niche": "商業心理學、認知偏誤與人類行為決策解析",
-        "style": "minimalist editorial illustration, dark moody atmosphere, subtle golden and cyan rim lighting, clean vector aesthetic, 8k, no text"
+        "style": "rich detailed editorial illustration, dramatic cinematic lighting, warm golden and deep teal atmosphere, intricate visual storytelling, 8k, no text"
     },
     {
         "niche": "經典商業案例拆解、品牌逆轉勝策略與商業模式分析",
-        "style": "modern sleek corporate architectural illustration, dramatic chiaroscuro lighting, deep navy and warm gold palette, 8k, no text"
+        "style": "modern architectural and business conceptual art, dramatic chiaroscuro lighting, deep navy and warm gold palette, rich details, 8k, no text"
     },
     {
         "niche": "人工智慧前沿趨勢、未來科技解析與改變世界的創新技術",
-        "style": "futuristic sci-fi concept art, holographic glowing cyan and violet data streams, dark sleek tech environment, 8k, no text"
+        "style": "futuristic sci-fi concept art, holographic glowing cyan and violet data streams, detailed cybernetic lab environment, 8k, no text"
     },
     {
         "niche": "世界冷門歷史秘辛、真實歷史懸案與改變人類文明的關鍵轉折",
-        "style": "dramatic historical oil painting style, cinematic museum lighting, rich dark shadows, antique gold and crimson tones, 8k, no text"
+        "style": "dramatic historical oil painting style, cinematic museum lighting, rich dark shadows, antique gold and crimson tones, detailed scene, 8k, no text"
     },
     {
         "niche": "生活中的經濟學效應、賽局理論與反直覺的財富思維",
-        "style": "abstract geometric conceptual art, surreal minimalist composition, dark slate background with emerald and gold accents, 8k, no text"
+        "style": "surreal conceptual illustration, intricate clockwork and balance scales metaphor, emerald and gold accents, rich textures, 8k, no text"
     },
     {
         "niche": "腦科學奧秘、演化生物學與令人驚訝的跨學科科學冷知識",
-        "style": "detailed scientific visualization art, glowing bioluminescent neural and cosmic textures, deep obsidian background, 8k, no text"
+        "style": "detailed scientific visualization art, glowing bioluminescent neural networks and cosmic structures, deep obsidian background, 8k, no text"
     }
 ]
 
@@ -76,7 +77,7 @@ prompt = f"""
     "scenes": [
       {{
         "narration": "長影片這一幕的純口語旁白（約2-3句，共需15-16幕以達3分鐘左右）",
-        "image_prompt": "描述這一幕畫面的具體英文視覺場景（純英文，不含文字）"
+        "image_prompt": "描述這一幕具體人物、物件與動作的英文視覺場景（純英文，具象豐富，不含任何文字）"
       }}
     ]
   }},
@@ -86,7 +87,7 @@ prompt = f"""
     "scenes": [
       {{
         "narration": "短影音這一幕的緊湊口語旁白（約1-2句，共需6幕以達45秒左右，最後一幕引導觀看完整版）",
-        "image_prompt": "描述這一幕畫面的具體英文視覺場景（純英文，不含文字）"
+        "image_prompt": "描述這一幕具體人物、物件與動作的英文視覺場景（純英文，具象豐富，不含任何文字）"
       }}
     ]
   }}
@@ -119,68 +120,96 @@ if response is None:
 raw_json = response.text.strip().removeprefix("```json").removesuffix("```").strip()
 all_data = json.loads(raw_json)
 
-# 4. 雙保險語音與字幕生成
-async def try_edge_tts(text, audio_path, srt_path):
-    communicate = edge_tts.Communicate(text, "zh-TW-HsiaoChenNeural", rate="+5%")
-    submaker = edge_tts.SubMaker()
-    with open(audio_path, "wb") as file:
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                file.write(chunk["data"])
-            elif chunk["type"] in ("WordBoundary", "SentenceBoundary"):
-                submaker.feed(chunk)
-    srt_content = submaker.get_srt() if hasattr(submaker, "get_srt") else submaker.generate_subs()
-    with open(srt_path, "w", encoding="utf-8") as f:
-        f.write(srt_content)
+# 4. 固定高度單行短句字幕切分函式（防止字幕換行與上下亂飄）
+def split_text_to_lines(text, max_chars=15):
+    parts = [p.strip() for p in re.split(r'[，。！？；、：,.\!\?\;]+', text) if p.strip()]
+    lines = []
+    for p in parts:
+        while len(p) > max_chars:
+            lines.append(p[:max_chars])
+            p = p[max_chars:]
+        if p:
+            lines.append(p)
+    return lines if lines else [text]
 
-def generate_voice_and_subs(text, audio_path, srt_path):
+async def try_edge_tts(text, audio_path):
+    communicate = edge_tts.Communicate(text, "zh-TW-HsiaoChenNeural", rate="+5%")
+    await communicate.save(audio_path)
+
+def generate_voice_and_fixed_subs(text, audio_path, srt_path):
+    success = False
     for attempt in range(2):
         try:
-            asyncio.run(try_edge_tts(text, audio_path, srt_path))
+            asyncio.run(try_edge_tts(text, audio_path))
             if os.path.exists(audio_path) and os.path.getsize(audio_path) > 0:
-                return
+                success = True
+                break
         except Exception as e:
             print(f"Edge-TTS 嘗試 {attempt+1} 失敗: {e}")
             time.sleep(1)
 
-    print("自動切換為備用 Google 語音引擎...")
-    tts = gTTS(text=text, lang="zh-tw")
-    tts.save(audio_path)
-    clip = AudioFileClip(audio_path)
-    dur = clip.duration
-    clip.close()
-    end_str = format_srt_time(dur)
-    with open(srt_path, "w", encoding="utf-8") as f:
-        f.write(f"1\n00:00:00,000 --> {end_str}\n{text}\n")
+    if not success:
+        print("自動切換為備用 Google 語音引擎...")
+        tts = gTTS(text=text, lang="zh-tw")
+        tts.save(audio_path)
 
-# 5. 生圖三重防護
-def download_valid_image(prompt_text, width, height, seed, save_path):
+    clip = AudioFileClip(audio_path)
+    total_dur = clip.duration
+    clip.close()
+
+    # 依字數比例精準分配單行短句時間軸，讓字幕永遠固定在正下方同一高度
+    lines = split_text_to_lines(text, max_chars=15)
+    total_chars = sum(len(l) for l in lines)
+    curr_t = 0.0
+    srt_blocks = []
+    for i, line in enumerate(lines):
+        seg_dur = total_dur * (len(line) / total_chars) if total_chars > 0 else total_dur
+        start_str = format_srt_time(curr_t)
+        end_str = format_srt_time(curr_t + seg_dur)
+        srt_blocks.append(f"{i+1}\n{start_str} --> {end_str}\n{line}\n")
+        curr_t += seg_dur
+
+    with open(srt_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(srt_blocks))
+
+# 5. 高成功率 AI 生圖（請求標準尺寸確保秒出圖，再放大至 2K 渲染）
+def download_valid_image(prompt_text, target_w, target_h, is_shorts, seed, save_path):
+    req_w, req_h = (720, 1280) if is_shorts else (1280, 720)
     base_host = "https://" + "image.pollinations.ai/prompt/"
     encoded = urllib.parse.quote(f"{prompt_text}, {STYLE_PROMPT}")
-    img_url = f"{base_host}{encoded}?width={width}&height={height}&seed={seed}&nologo=true"
+    img_url = f"{base_host}{encoded}?width={req_w}&height={req_h}&seed={seed}&nologo=true"
 
     for attempt in range(3):
         try:
-            time.sleep(2)
-            resp = requests.get(img_url, timeout=60)
+            time.sleep(1.5)
+            resp = requests.get(img_url, timeout=45)
             if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", ""):
                 with open(save_path, "wb") as f:
                     f.write(resp.content)
                 with Image.open(save_path) as im:
-                    im.convert("RGB").save(save_path, "JPEG")
+                    im_2k = im.convert("RGB").resize((target_w, target_h), Image.LANCZOS)
+                    im_2k.save(save_path, "JPEG", quality=95)
+                print(f"AI 場景圖下載成功（已無損放大至 {target_w}x{target_h}）")
                 return
         except Exception as e:
             print(f"第 {attempt+1} 次生圖未成功 ({e})，重試中...")
 
-    print("使用質感深色背景保底...")
-    img = Image.new("RGB", (width, height), color=(18, 22, 32))
+    # 豐富版質感科技網格星空保底背景
+    print("使用質感科技網格背景保底...")
+    img = Image.new("RGB", (target_w, target_h), color=(14, 19, 30))
     draw = ImageDraw.Draw(img)
-    for r in range(min(width, height)//2, 50, -60):
-        draw.ellipse(
-            [width//2 - r, height//2 - r, width//2 + r, height//2 + r],
-            outline=(38, 52, 75), width=2
-        )
-    img.save(save_path, "JPEG")
+    step = 120
+    for x in range(0, target_w, step):
+        draw.line([(x, 0), (x, target_h)], fill=(25, 36, 56), width=1)
+    for y in range(0, target_h, step):
+        draw.line([(0, y), (target_w, y)], fill=(25, 36, 56), width=1)
+    rng = random.Random(seed)
+    for _ in range(90):
+        px = rng.randint(0, target_w)
+        py = rng.randint(0, target_h)
+        pr = rng.randint(2, 6)
+        draw.ellipse([px - pr, py - pr, px + pr, py + pr], fill=(70, 130, 180))
+    img.save(save_path, "JPEG", quality=95)
 
 def parse_srt_time(t_str):
     h, m, s_ms = t_str.split(":")
@@ -219,7 +248,7 @@ def build_and_upload(mode_name, video_data, is_shorts):
         srt_path = f"{mode_name}_sub_{idx}.srt"
         img_path = f"{mode_name}_img_{idx}.jpg"
 
-        generate_voice_and_subs(scene["narration"], audio_path, srt_path)
+        generate_voice_and_fixed_subs(scene["narration"], audio_path, srt_path)
         voice_clip = AudioFileClip(audio_path)
         dur = voice_clip.duration
 
@@ -237,7 +266,7 @@ def build_and_upload(mode_name, video_data, is_shorts):
         time_offset += dur
 
         seed_offset = 500 if is_shorts else 100
-        download_valid_image(scene["image_prompt"], width, height, idx + seed_offset, img_path)
+        download_valid_image(scene["image_prompt"], width, height, is_shorts, idx + seed_offset, img_path)
 
         img_clip = (
             ImageClip(img_path)
@@ -266,13 +295,14 @@ def build_and_upload(mode_name, video_data, is_shorts):
 
     merged_video.write_videofile(raw_mp4, fps=60, codec="libx264", audio_codec="aac", bitrate="16000k")
 
-    font_size = 18 if is_shorts else 22
-    margin_v = 95 if is_shorts else 45
+    # 字幕精準固定在畫面正下方安全區（不遮擋進度條、也不會上下亂飄）
+    font_size = 18 if is_shorts else 20
+    margin_v = 55 if is_shorts else 18
     subtitle_style = f"FontName=Noto Sans CJK TC,FontSize={font_size},PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV={margin_v}"
 
     os.system(f'ffmpeg -y -i {raw_mp4} -vf "subtitles={srt_file}:force_style=\'{subtitle_style}\'" -c:a copy {final_mp4}')
 
-   request_body = {
+    request_body = {
         "snippet": {
             "title": video_data["title"][:100],
             "description": video_data["description"],
