@@ -191,7 +191,7 @@ def generate_voice_and_fixed_subs(text, audio_path, srt_path):
 # 5. 高成功率 AI 生圖（放大至 2K 並預留運鏡安全邊距）
 def download_valid_image(prompt_text, target_w, target_h, is_shorts, seed, save_path):
     req_w, req_h = (720, 1280) if is_shorts else (1280, 720)
-    base_host = "https://image.pollinations.ai/prompt/"
+    base_host = "[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/)"
     encoded = urllib.parse.quote(f"{prompt_text}, {STYLE_PROMPT}")
     img_url = f"{base_host}{encoded}?width={req_w}&height={req_h}&seed={seed}&nologo=true"
 
@@ -291,7 +291,7 @@ def build_dynamic_scene_clip(img_path, dur, width, height, scene_idx, voice_clip
 creds = Credentials(
     token=None,
     refresh_token=os.environ["YT_REFRESH_TOKEN"],
-    token_uri="https://oauth2.googleapis.com/token",
+    token_uri="[https://oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)",
     client_id=os.environ["YT_CLIENT_ID"],
     client_secret=os.environ["YT_CLIENT_SECRET"]
 )
@@ -360,14 +360,19 @@ def build_and_upload(mode_name, video_data, is_shorts):
     overlay_clip = ImageClip(overlay_png).set_duration(total_dur)
 
     bar_height = 10 if is_shorts else 8
+    prog_bg_path = f"{mode_name}_prog_bg.png"
+    prog_fg_path = f"{mode_name}_prog_fg.png"
+    Image.new("RGB", (width, bar_height), (40, 45, 55)).save(prog_bg_path, "PNG")
+    Image.new("RGB", (width, bar_height), (255, 200, 55)).save(prog_fg_path, "PNG")
+
     progress_bg = (
-        ImageClip(Image.new("RGB", (width, bar_height), (40, 45, 55)))
+        ImageClip(prog_bg_path)
         .set_opacity(0.6)
         .set_duration(total_dur)
         .set_position((0, height - bar_height))
     )
     progress_fg = (
-        ImageClip(Image.new("RGB", (width, bar_height), (255, 200, 55)))
+        ImageClip(prog_fg_path)
         .set_duration(total_dur)
         .resize(lambda t: (max(2, int(width * min(1.0, t / total_dur))), bar_height))
         .set_position((0, height - bar_height))
@@ -431,7 +436,7 @@ def build_and_upload(mode_name, video_data, is_shorts):
 
 # 9. 依序產出「完整長影片」與「精華 Shorts」
 long_id = build_and_upload("long", all_data["long_video"], is_shorts=False)
-yt_watch = "https://www.youtube.com/watch?v="
+yt_watch = "[https://www.youtube.com/watch?v=](https://www.youtube.com/watch?v=)"
 all_data["shorts_video"]["description"] += f"\n\n完整版深度解析請看：{yt_watch}{long_id}"
 build_and_upload("shorts", all_data["shorts_video"], is_shorts=True)
 
