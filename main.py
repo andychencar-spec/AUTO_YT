@@ -257,34 +257,33 @@ def build_dynamic_scene_clip(img_path, dur, width, height, scene_idx, voice_clip
     base_clip = ImageClip(img_path).set_duration(safe_dur).resize((base_w, base_h))
 
     motion_mode = scene_idx % 4
+    def _pan_frame(gf, t, to_right=True):
+        frame = gf(t)
+        fh, fw = frame.shape[:2]
+        max_x = max(0, fw - width)
+        max_y = max(0, fh - height)
+        ratio = min(1.0, max(0.0, t / safe_dur))
+        pos = ratio if to_right else (1.0 - ratio)
+        x0 = int(round(max_x * pos))
+        y0 = int(round(max_y * 0.5))
+        return frame[y0:y0 + height, x0:x0 + width]
+
     if motion_mode == 0:
         # 鏡頭 1：緩慢推進特寫 (Zoom In)
         clip = base_clip.resize(
-            lambda t: (1.0 / overscan) + (1.0 - 1.0 / overscan) * (t / safe_dur)
-        ).crop(x_center=base_w / 2, y_center=base_h / 2, width=width, height=height)
+            lambda t: (1.0 / overscan) + (1.0 - 1.0 / overscan) * min(1.0, max(0.0, t / safe_dur))
+        ).crop(x_center=base_w / 2.0, y_center=base_h / 2.0, width=width, height=height)
     elif motion_mode == 1:
         # 鏡頭 2：緩慢拉遠全景 (Zoom Out)
         clip = base_clip.resize(
-            lambda t: 1.0 - (1.0 - 1.0 / overscan) * (t / safe_dur)
-        ).crop(x_center=base_w / 2, y_center=base_h / 2, width=width, height=height)
+            lambda t: 1.0 - (1.0 - 1.0 / overscan) * min(1.0, max(0.0, t / safe_dur))
+        ).crop(x_center=base_w / 2.0, y_center=base_h / 2.0, width=width, height=height)
     elif motion_mode == 2:
         # 鏡頭 3：從左向右平搖 (Pan Right)
-        max_shift_x = (base_w - width) / 2.0
-        clip = base_clip.crop(
-            x_center=lambda t: (base_w / 2.0) - max_shift_x + (2.0 * max_shift_x) * (t / safe_dur),
-            y_center=base_h / 2.0,
-            width=width,
-            height=height
-        )
+        clip = base_clip.fl(lambda gf, t: _pan_frame(gf, t, to_right=True))
     else:
         # 鏡頭 4：從右向左平搖 (Pan Left)
-        max_shift_x = (base_w - width) / 2.0
-        clip = base_clip.crop(
-            x_center=lambda t: (base_w / 2.0) + max_shift_x - (2.0 * max_shift_x) * (t / safe_dur),
-            y_center=base_h / 2.0,
-            width=width,
-            height=height
-        )
+        clip = base_clip.fl(lambda gf, t: _pan_frame(gf, t, to_right=False))
 
     return clip.set_audio(voice_clip)
 
