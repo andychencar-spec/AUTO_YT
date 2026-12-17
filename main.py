@@ -288,12 +288,19 @@ def build_dynamic_scene_clip(img_path, dur, width, height, scene_idx, voice_clip
     return clip.set_audio(voice_clip)
 
 # 7. 建立 YouTube API 連線
+import httplib2
+
+if "https" not in httplib2.SCHEME_TO_CONNECTION and hasattr(
+    httplib2, "HTTPSConnectionWithTimeout"
+):
+  httplib2.SCHEME_TO_CONNECTION["https"] = httplib2.HTTPSConnectionWithTimeout
+
 creds = Credentials(
     token=None,
     refresh_token=os.environ["YT_REFRESH_TOKEN"],
-    token_uri="[https://oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)",
+    token_uri="https://oauth2.googleapis.com/token",
     client_id=os.environ["YT_CLIENT_ID"],
-    client_secret=os.environ["YT_CLIENT_SECRET"]
+    client_secret=os.environ["YT_CLIENT_SECRET"],
 )
 youtube = build("youtube", "v3", credentials=creds)
 
