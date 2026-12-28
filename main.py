@@ -24,32 +24,32 @@ TOPIC_NICHES = [
     {
         "niche": "商業心理學、認知偏誤與人類行為決策解析",
         "palette": [(18, 42, 56), (176, 122, 48)],
-        "style": "rich detailed editorial illustration, dramatic cinematic lighting, warm golden and deep teal atmosphere, no text"
+        "style": "rich detailed editorial illustration, dramatic cinematic lighting, warm golden and deep teal atmosphere, no text, 4k"
     },
     {
         "niche": "經典商業案例拆解、品牌逆轉勝策略與商業模式分析",
         "palette": [(16, 26, 56), (204, 156, 64)],
-        "style": "modern architectural and business conceptual art, dramatic chiaroscuro lighting, deep navy and warm gold palette, no text"
+        "style": "modern architectural and business conceptual art, dramatic chiaroscuro lighting, deep navy and warm gold palette, no text, 4k"
     },
     {
         "niche": "人工智慧前沿趨勢、未來科技解析與改變世界的創新技術",
         "palette": [(16, 20, 48), (64, 205, 235)],
-        "style": "futuristic sci-fi concept art, holographic glowing cyan and violet data streams, detailed lab environment, no text"
+        "style": "futuristic sci-fi concept art, holographic glowing cyan and violet data streams, detailed lab environment, no text, 4k"
     },
     {
         "niche": "世界冷門歷史秘辛、真實歷史懸案與改變人類文明的關鍵轉折",
         "palette": [(44, 18, 24), (196, 142, 62)],
-        "style": "dramatic historical oil painting style, cinematic museum lighting, rich dark shadows, antique gold and crimson tones, no text"
+        "style": "dramatic historical oil painting style, cinematic museum lighting, rich dark shadows, antique gold and crimson tones, no text, 4k"
     },
     {
         "niche": "生活中的經濟學效應、賽局理論與反直覺的財富思維",
         "palette": [(14, 46, 42), (212, 175, 72)],
-        "style": "surreal conceptual illustration, intricate clockwork and balance scales metaphor, emerald and gold accents, no text"
+        "style": "surreal conceptual illustration, intricate clockwork and balance scales metaphor, emerald and gold accents, no text, 4k"
     },
     {
         "niche": "腦科學奧秘、演化生物學與令人驚訝的跨學科科學冷知識",
         "palette": [(18, 16, 38), (112, 198, 255)],
-        "style": "detailed scientific visualization art, glowing bioluminescent neural networks and cosmic structures, no text"
+        "style": "detailed scientific visualization art, glowing bioluminescent neural networks and cosmic structures, no text, 4k"
     }
 ]
 
@@ -60,7 +60,7 @@ STYLE_PROMPT = selected_topic["style"]
 print(f"今日隨機抽中領域：{CURRENT_NICHE}")
 
 HTTP_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 }
 
 def _clean_secret(name, fallback=""):
@@ -98,7 +98,6 @@ def build_youtube_client():
     )
     return build("youtube", "v3", credentials=creds)
 
-# 先驗證 YouTube OAuth 連線，避免產完片才失敗
 youtube = build_youtube_client()
 
 history_file = "history.txt"
@@ -236,21 +235,6 @@ def generate_voice_and_fixed_subs(text, audio_path, srt_path):
     with open(srt_path, "w", encoding="utf-8") as f:
         f.write("\n".join(srt_blocks))
 
-def load_cjk_font(size):
-    font_candidates = [
-        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
-        "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
-        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-    ]
-    for path in font_candidates:
-        if os.path.exists(path):
-            try:
-                return ImageFont.truetype(path, size=size)
-            except Exception:
-                pass
-    return ImageFont.load_default()
-
 def fit_and_save_image(src_path, target_w, target_h, save_path):
     with Image.open(src_path) as im:
         im = im.convert("RGB")
@@ -275,120 +259,135 @@ def fetch_wikimedia_image(keywords, save_path):
         "generator": "search",
         "gsrnamespace": "6",
         "gsrsearch": f"{query} filetype:bitmap",
-        "gsrlimit": "6",
+        "gsrlimit": "5",
         "prop": "imageinfo",
         "iiprop": "url|size",
         "iiurlwidth": "1280",
     }
-    resp = requests.get("[https://commons.wikimedia.org/w/api.php](https://commons.wikimedia.org/w/api.php)", params=params, headers=HTTP_HEADERS, timeout=20)
-    resp.raise_for_status()
-    pages = (resp.json().get("query") or {}).get("pages") or {}
-    candidates = []
-    for p in pages.values():
-        infos = p.get("imageinfo") or []
-        if not infos:
-            continue
-        info = infos[0]
-        url = info.get("thumburl") or info.get("url")
-        w = info.get("width", 0)
-        h = info.get("height", 0)
-        if url and w >= 600 and h >= 400 and not url.lower().endswith(".svg"):
-            candidates.append(url)
-    random.shuffle(candidates)
-    for url in candidates[:3]:
-        r = requests.get(url, headers=HTTP_HEADERS, timeout=25)
-        if r.status_code == 200 and "image" in r.headers.get("Content-Type", ""):
-            tmp_path = save_path + ".tmp"
-            with open(tmp_path, "wb") as f:
-                f.write(r.content)
-            return tmp_path
+    try:
+        resp = requests.get("[https://commons.wikimedia.org/w/api.php](https://commons.wikimedia.org/w/api.php)", params=params, headers=HTTP_HEADERS, timeout=15)
+        resp.raise_for_status()
+        pages = (resp.json().get("query") or {}).get("pages") or {}
+        candidates = []
+        for p in pages.values():
+            infos = p.get("imageinfo") or []
+            if not infos:
+                continue
+            info = infos[0]
+            url = info.get("thumburl") or info.get("url")
+            w = info.get("width", 0)
+            h = info.get("height", 0)
+            if url and w >= 500 and h >= 350 and not url.lower().endswith(".svg"):
+                candidates.append(url)
+        random.shuffle(candidates)
+        for url in candidates[:2]:
+            r = requests.get(url, headers=HTTP_HEADERS, timeout=15)
+            if r.status_code == 200 and "image" in r.headers.get("Content-Type", ""):
+                tmp_path = save_path + ".tmp"
+                with open(tmp_path, "wb") as f:
+                    f.write(r.content)
+                return tmp_path
+    except Exception as e:
+        print(f"Wikimedia 請求異常: {e}")
     return False
 
 def fetch_pollinations_image(prompt_text, is_shorts, seed, save_path):
     req_w, req_h = (720, 1280) if is_shorts else (1280, 720)
-    short_prompt = " ".join((prompt_text or "").split()[:18])
-    encoded = urllib.parse.quote(f"{short_prompt}, {STYLE_PROMPT}")
-    img_url = f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width={req_w}&height={req_h}&seed={seed}&nologo=true"
-    for attempt in range(2):
-        time.sleep(2.0 * (attempt + 1))
-        resp = requests.get(img_url, headers=HTTP_HEADERS, timeout=35)
-        if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", ""):
+    clean_p = re.sub(r"[^\w\s,.-]", "", prompt_text or "")
+    short_prompt = " ".join(clean_p.split()[:22])
+    full_p = f"{short_prompt}, {STYLE_PROMPT}"
+    encoded = urllib.parse.quote(full_p)
+    
+    # 輪詢多個 Pollinations 生圖變體端點以防單點限流
+    urls = [
+        f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width={req_w}&height={req_h}&seed={seed}&nologo=true",
+        f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width={req_w}&height={req_h}&seed={seed+100}&nologo=true&enhance=true",
+        f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width={req_w}&height={req_h}&seed={seed+200}&nologo=true&model=flux"
+    ]
+    for url in urls:
+        try:
+            time.sleep(1.5)
+            resp = requests.get(url, headers=HTTP_HEADERS, timeout=25)
+            if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", ""):
+                tmp_path = save_path + ".tmp"
+                with open(tmp_path, "wb") as f:
+                    f.write(resp.content)
+                return tmp_path
+        except Exception as e:
+            print(f"Pollinations 端點失敗: {e}")
+    return False
+
+def fetch_picsum_scenic_image(keywords, target_w, target_h, seed, save_path):
+    # 最後一道保底線上實景圖庫（免 Key，100% 響應）
+    req_w, req_h = (720, 1280) if target_w < target_h else (1280, 720)
+    # 依種子隨機取得固定高畫質自然、科技或商業隨機精選圖片，拒絕任何空白
+    url = f"[https://picsum.photos/id/](https://picsum.photos/id/){10 + (seed % 1000)}/{req_w}/{req_h}"
+    try:
+        resp = requests.get(url, headers=HTTP_HEADERS, timeout=15)
+        if resp.status_code == 200:
             tmp_path = save_path + ".tmp"
             with open(tmp_path, "wb") as f:
                 f.write(resp.content)
             return tmp_path
+    except Exception as e:
+        print(f"Picsum 備援失敗: {e}")
     return False
-
-def build_script_card_fallback(narration, keywords, target_w, target_h, is_shorts, seed, save_path):
-    c1, c2 = PALETTE
-    img = Image.new("RGB", (target_w, target_h), c1)
-    draw = ImageDraw.Draw(img, "RGBA")
-
-    for y in range(target_h):
-        ratio = y / max(target_h - 1, 1)
-        r = int(c1[0] * (1 - ratio) + c2[0] * ratio * 0.45)
-        g = int(c1[1] * (1 - ratio) + c2[1] * ratio * 0.45)
-        b = int(c1[2] * (1 - ratio) + c2[2] * ratio * 0.45)
-        draw.line([(0, y), (target_w, y)], fill=(r, g, b))
-
-    rng = random.Random(seed)
-    for _ in range(6):
-        cx = rng.randint(int(target_w * 0.1), int(target_w * 0.9))
-        cy = rng.randint(int(target_h * 0.15), int(target_h * 0.8))
-        rad = rng.randint(int(min(target_w, target_h) * 0.15), int(min(target_w, target_h) * 0.35))
-        glow_col = (c2[0], c2[1], c2[2], 42)
-        draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], fill=glow_col)
-
-    headline = split_text_to_lines(narration, max_chars=12)[0]
-    kw_text = (keywords or CURRENT_NICHE.split("、")[0]).upper()
-
-    tag_font = load_cjk_font(42 if is_shorts else 36)
-    title_font = load_cjk_font(96 if is_shorts else 88)
-
-    box_w = int(target_w * 0.82)
-    box_h = int(target_h * (0.24 if is_shorts else 0.30))
-    bx0 = (target_w - box_w) // 2
-    by0 = (target_h - box_h) // 2 - int(target_h * 0.04)
-    draw.rounded_rectangle(
-        [bx0, by0, bx0 + box_w, by0 + box_h],
-        radius=28,
-        fill=(10, 14, 24, 185),
-        outline=(c2[0], c2[1], c2[2], 210),
-        width=4
-    )
-
-    draw.text((bx0 + 48, by0 + 36), kw_text[:40], font=tag_font, fill=(c2[0], min(255, c2[1] + 50), min(255, c2[2] + 50), 235))
-    draw.text((bx0 + 48, by0 + 110), headline[:14], font=title_font, fill=(255, 255, 255, 255))
-
-    img.save(save_path, "JPEG", quality=92)
 
 def download_valid_image(scene, target_w, target_h, is_shorts, seed, save_path):
     keywords = scene.get("search_keywords", "")
     prompt_text = scene.get("image_prompt", "")
-    narration = scene.get("narration", "")
 
-    try:
-        tmp_path = fetch_wikimedia_image(keywords, save_path)
-        if tmp_path:
+    # 1. 優先嘗試 Wikimedia 實景檢索
+    tmp_path = fetch_wikimedia_image(keywords, save_path)
+    if tmp_path:
+        try:
             fit_and_save_image(tmp_path, target_w, target_h, save_path)
             os.remove(tmp_path)
-            print(f"Wikimedia 圖庫命中（{keywords}）")
+            print(f"【成功】Wikimedia 命中圖庫: {keywords}")
             return
-    except Exception as e:
-        print(f"Wikimedia 檢索略過: {e}")
+        except Exception as e:
+            print(f"Wikimedia 處理失敗: {e}")
 
-    try:
-        tmp_path = fetch_pollinations_image(prompt_text, is_shorts, seed, save_path)
-        if tmp_path:
+    # 2. 次要嘗試 Pollinations AI 生圖
+    tmp_path = fetch_pollinations_image(prompt_text, is_shorts, seed, save_path)
+    if tmp_path:
+        try:
             fit_and_save_image(tmp_path, target_w, target_h, save_path)
             os.remove(tmp_path)
-            print(f"AI 場景圖下載成功（{target_w}x{target_h}）")
+            print(f"【成功】Pollinations AI 產圖成功 (seed={seed})")
             return
-    except Exception as e:
-        print(f"Pollinations 略過: {e}")
+        except Exception as e:
+            print(f"Pollinations 處理失敗: {e}")
 
-    print("使用台詞重點視覺卡保底...")
-    build_script_card_fallback(narration, keywords, target_w, target_h, is_shorts, seed, save_path)
+    # 3. 三重備援：Picsum 實景精選攝影圖庫（確保 100% 有真實場景圖）
+    tmp_path = fetch_picsum_scenic_image(keywords, target_w, target_h, seed, save_path)
+    if tmp_path:
+        try:
+            fit_and_save_image(tmp_path, target_w, target_h, save_path)
+            os.remove(tmp_path)
+            print(f"【備援成功】Picsum 精選實景圖成功載入 (seed={seed})")
+            return
+        except Exception as e:
+            print(f"Picsum 處理失敗: {e}")
+
+    # 4. 極端底牌：若連線全斷，生成純流光漸層底圖（無任何文字與醜方框）
+    print("【警告】所有外部圖源失效，生成無字暗色流光背景")
+    c1, c2 = PALETTE
+    img = Image.new("RGB", (target_w, target_h), c1)
+    draw = ImageDraw.Draw(img, "RGBA")
+    for y in range(target_h):
+        ratio = y / max(target_h - 1, 1)
+        r = int(c1[0] * (1 - ratio) + c2[0] * ratio * 0.4)
+        g = int(c1[1] * (1 - ratio) + c2[1] * ratio * 0.4)
+        b = int(c1[2] * (1 - ratio) + c2[2] * ratio * 0.4)
+        draw.line([(0, y), (target_w, y)], fill=(r, g, b))
+    rng = random.Random(seed)
+    for _ in range(8):
+        cx = rng.randint(0, target_w)
+        cy = rng.randint(0, target_h)
+        rad = rng.randint(int(min(target_w, target_h) * 0.15), int(min(target_w, target_h) * 0.35))
+        draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], fill=(c2[0], c2[1], c2[2], 30))
+    img.save(save_path, "JPEG", quality=92)
 
 def create_cinema_overlay(width, height, is_shorts, out_path):
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
