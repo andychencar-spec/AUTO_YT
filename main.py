@@ -4,10 +4,10 @@ import json
 import time
 import random
 import asyncio
+import datetime
 import subprocess
 import urllib.parse
 import requests
-import httplib2
 import edge_tts
 from gtts import gTTS
 from PIL import Image, ImageDraw, ImageFont
@@ -402,17 +402,33 @@ def build_dynamic_scene_clip(img_path, dur, width, height, scene_idx, voice_clip
 
     return clip.set_audio(voice_clip)
 
-if "https" not in httplib2.SCHEME_TO_CONNECTION and hasattr(httplib2, "HTTPSConnectionWithTimeout"):
-    httplib2.SCHEME_TO_CONNECTION["https"] = httplib2.HTTPSConnectionWithTimeout
+def build_youtube_client():
+    token_resp = requests.post(
+        "[https://oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)",
+        data={
+            "client_id": os.environ["YT_CLIENT_ID"],
+            "client_secret": os.environ["YT_CLIENT_SECRET"],
+            "refresh_token": os.environ["YT_REFRESH_TOKEN"],
+            "grant_type": "refresh_token",
+        },
+        timeout=30,
+    )
+    token_resp.raise_for_status()
+    token_data = token_resp.json()
 
-creds = Credentials(
-    token=None,
-    refresh_token=os.environ["YT_REFRESH_TOKEN"],
-    token_uri="[https://oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)",
-    client_id=os.environ["YT_CLIENT_ID"],
-    client_secret=os.environ["YT_CLIENT_SECRET"]
-)
-youtube = build("youtube", "v3", credentials=creds)
+    creds = Credentials(
+        token=token_data["access_token"],
+        refresh_token=os.environ["YT_REFRESH_TOKEN"],
+        token_uri="[https://oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)",
+        client_id=os.environ["YT_CLIENT_ID"],
+        client_secret=os.environ["YT_CLIENT_SECRET"],
+    )
+    creds.expiry = datetime.datetime.utcnow() + datetime.timedelta(
+        seconds=int(token_data.get("expires_in", 3599))
+    )
+    return build("youtube", "v3", credentials=creds)
+
+youtube = build_youtube_client()
 
 def build_and_upload(mode_name, video_data, is_shorts):
     print(f"=== 開始製作 [{mode_name}]：{video_data['title']} ===")
@@ -542,10 +558,19 @@ def build_and_upload(mode_name, video_data, is_shorts):
         }
     }
 
-    media = MediaFileUpload(final_mp4, chunksize=-1, resumable=True)
-    res = youtube.videos().insert(part="snippet,status", body=request_body, media_body=media).execute()
-    print(f"=== [{mode_name}] 上傳成功！影片 ID: {res['id']} ===")
-    return res["id"]
+    last_err = None
+    for attempt in range(3):
+        try:
+            media = MediaFileUpload(final_mp4, chunksize=-1, resumable=True)
+            res = youtube.videos().insert(part="snippet,status", body=request_body, media_body=media).execute()
+            print(f"=== [{mode_name}] 上傳成功！影片 ID: {res['id']} ===")
+            return res["id"]
+        except Exception as e:
+            last_err = e
+            print(f"第 {attempt+1} 次上傳失敗，重新整理權杖後重試... ({e})")
+            youtube = build_youtube_client()
+            time.sleep(5)
+    raise last_err
 
 long_id = build_and_upload("long", all_data["long_video"], is_shorts=False)
 yt_watch = "[https://www.youtube.com/watch?v=](https://www.youtube.com/watch?v=)"
