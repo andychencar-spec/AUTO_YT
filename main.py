@@ -63,13 +63,51 @@ HTTP_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 }
 
+def _clean_secret(name, fallback=""):
+    val = os.environ.get(name, fallback) or fallback
+    return val.strip().strip('"').strip("'").strip("[]").strip()
+
+def build_youtube_client():
+    client_id = _clean_secret("YT_CLIENT_ID")
+    client_secret = _clean_secret("YT_CLIENT_SECRET")
+    refresh_token = _clean_secret("YT_REFRESH_TOKEN")
+    token_uri = "https://oauth2.googleapis.com/token"
+
+    token_resp = requests.post(
+        token_uri,
+        data={
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "refresh_token": refresh_token,
+            "grant_type": "refresh_token",
+        },
+        timeout=30,
+    )
+    token_resp.raise_for_status()
+    token_data = token_resp.json()
+
+    creds = Credentials(
+        token=token_data["access_token"],
+        refresh_token=refresh_token,
+        token_uri=token_uri,
+        client_id=client_id,
+        client_secret=client_secret,
+    )
+    creds.expiry = datetime.datetime.utcnow() + datetime.timedelta(
+        seconds=int(token_data.get("expires_in", 3599))
+    )
+    return build("youtube", "v3", credentials=creds)
+
+# 先驗證 YouTube OAuth 連線，避免產完片才失敗
+youtube = build_youtube_client()
+
 history_file = "history.txt"
 past_topics = ""
 if os.path.exists(history_file):
     with open(history_file, "r", encoding="utf-8") as f:
         past_topics = f.read().strip()
 
-client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+client = genai.Client(api_key=_clean_secret("GEMINI_API_KEY"))
 
 prompt = f"""
 你是一位專業的知識型 YouTube 頻道編劇，本集負責的專屬主題領域為：【{CURRENT_NICHE}】。
@@ -402,35 +440,8 @@ def build_dynamic_scene_clip(img_path, dur, width, height, scene_idx, voice_clip
 
     return clip.set_audio(voice_clip)
 
-def build_youtube_client():
-    token_resp = requests.post(
-        "[https://oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)",
-        data={
-            "client_id": os.environ["YT_CLIENT_ID"],
-            "client_secret": os.environ["YT_CLIENT_SECRET"],
-            "refresh_token": os.environ["YT_REFRESH_TOKEN"],
-            "grant_type": "refresh_token",
-        },
-        timeout=30,
-    )
-    token_resp.raise_for_status()
-    token_data = token_resp.json()
-
-    creds = Credentials(
-        token=token_data["access_token"],
-        refresh_token=os.environ["YT_REFRESH_TOKEN"],
-        token_uri="[https://oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)",
-        client_id=os.environ["YT_CLIENT_ID"],
-        client_secret=os.environ["YT_CLIENT_SECRET"],
-    )
-    creds.expiry = datetime.datetime.utcnow() + datetime.timedelta(
-        seconds=int(token_data.get("expires_in", 3599))
-    )
-    return build("youtube", "v3", credentials=creds)
-
-youtube = build_youtube_client()
-
 def build_and_upload(mode_name, video_data, is_shorts):
+    global youtube
     print(f"=== 開始製作 [{mode_name}]：{video_data['title']} ===")
     width, height = (1440, 2560) if is_shorts else (2560, 1440)
     video_clips = []
