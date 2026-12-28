@@ -7,9 +7,10 @@ import asyncio
 import subprocess
 import urllib.parse
 import requests
+import httplib2
 import edge_tts
 from gtts import gTTS
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from google import genai
 from moviepy.editor import (
     ImageClip, AudioFileClip, CompositeAudioClip, CompositeVideoClip,
@@ -19,47 +20,55 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
-# 1. 多元知識領域庫與對應專屬視覺畫風
 TOPIC_NICHES = [
     {
         "niche": "商業心理學、認知偏誤與人類行為決策解析",
-        "style": "rich detailed editorial illustration, dramatic cinematic lighting, warm golden and deep teal atmosphere, intricate visual storytelling, 8k, no text"
+        "palette": [(18, 42, 56), (176, 122, 48)],
+        "style": "rich detailed editorial illustration, dramatic cinematic lighting, warm golden and deep teal atmosphere, no text"
     },
     {
         "niche": "經典商業案例拆解、品牌逆轉勝策略與商業模式分析",
-        "style": "modern architectural and business conceptual art, dramatic chiaroscuro lighting, deep navy and warm gold palette, rich details, 8k, no text"
+        "palette": [(16, 26, 56), (204, 156, 64)],
+        "style": "modern architectural and business conceptual art, dramatic chiaroscuro lighting, deep navy and warm gold palette, no text"
     },
     {
         "niche": "人工智慧前沿趨勢、未來科技解析與改變世界的創新技術",
-        "style": "futuristic sci-fi concept art, holographic glowing cyan and violet data streams, detailed cybernetic lab environment, 8k, no text"
+        "palette": [(16, 20, 48), (64, 205, 235)],
+        "style": "futuristic sci-fi concept art, holographic glowing cyan and violet data streams, detailed lab environment, no text"
     },
     {
         "niche": "世界冷門歷史秘辛、真實歷史懸案與改變人類文明的關鍵轉折",
-        "style": "dramatic historical oil painting style, cinematic museum lighting, rich dark shadows, antique gold and crimson tones, detailed scene, 8k, no text"
+        "palette": [(44, 18, 24), (196, 142, 62)],
+        "style": "dramatic historical oil painting style, cinematic museum lighting, rich dark shadows, antique gold and crimson tones, no text"
     },
     {
         "niche": "生活中的經濟學效應、賽局理論與反直覺的財富思維",
-        "style": "surreal conceptual illustration, intricate clockwork and balance scales metaphor, emerald and gold accents, rich textures, 8k, no text"
+        "palette": [(14, 46, 42), (212, 175, 72)],
+        "style": "surreal conceptual illustration, intricate clockwork and balance scales metaphor, emerald and gold accents, no text"
     },
     {
         "niche": "腦科學奧秘、演化生物學與令人驚訝的跨學科科學冷知識",
-        "style": "detailed scientific visualization art, glowing bioluminescent neural networks and cosmic structures, deep obsidian background, 8k, no text"
+        "palette": [(18, 16, 38), (112, 198, 255)],
+        "style": "detailed scientific visualization art, glowing bioluminescent neural networks and cosmic structures, no text"
     }
 ]
 
 selected_topic = random.choice(TOPIC_NICHES)
 CURRENT_NICHE = selected_topic["niche"]
+PALETTE = selected_topic["palette"]
 STYLE_PROMPT = selected_topic["style"]
 print(f"今日隨機抽中領域：{CURRENT_NICHE}")
 
-# 2. 讀取歷史主題避免重複
+HTTP_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+}
+
 history_file = "history.txt"
 past_topics = ""
 if os.path.exists(history_file):
     with open(history_file, "r", encoding="utf-8") as f:
         past_topics = f.read().strip()
 
-# 3. 初始化 Gemini 並自動挑選可用模型生成雙腳本
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
 prompt = f"""
@@ -78,6 +87,7 @@ prompt = f"""
     "scenes": [
       {{
         "narration": "長影片這一幕的純口語旁白（約2-3句，節奏明快有起伏，共需15-16幕以達3分鐘左右）",
+        "search_keywords": "2-3個具體英文圖庫檢索詞（例如: chess strategy, human brain, clock gears）",
         "image_prompt": "具體包含鏡頭景別(close-up/wide shot)、人物動作、戲劇光影與材質細節的純英文場景描述（不含任何文字）"
       }}
     ]
@@ -88,6 +98,7 @@ prompt = f"""
     "scenes": [
       {{
         "narration": "短影音這一幕的緊湊口語旁白（約1-2句，開頭要有強烈懸念鉤子，共需6幕以達45秒左右，最後一幕引導觀看完整版）",
+        "search_keywords": "2-3個具體英文圖庫檢索詞",
         "image_prompt": "具體包含鏡頭景別(close-up/wide shot)、人物動作、戲劇光影與材質細節的純英文場景描述（不含任何文字）"
       }}
     ]
@@ -121,9 +132,8 @@ if response is None:
 raw_json = response.text.strip().removeprefix("```json").removesuffix("```").strip()
 all_data = json.loads(raw_json)
 
-# 4. 固定高度單行短句字幕切分函式
 def split_text_to_lines(text, max_chars=15):
-    parts = [p.strip() for p in re.split(r'[，。！？；、：,\.\!\?\;]+', text) if p.strip()]
+    parts = [p.strip() for p in re.split(r"[，。！？；、：,.\!\?\;]+", text) if p.strip()]
     lines = []
     for p in parts:
         while len(p) > max_chars:
@@ -136,7 +146,7 @@ def split_text_to_lines(text, max_chars=15):
 def parse_srt_time(t_str):
     h, m, s_ms = t_str.split(":")
     s, ms = s_ms.split(",")
-    return int(h)*3600 + int(m)*60 + int(s) + int(ms)/1000.0
+    return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
 
 def format_srt_time(seconds):
     seconds = max(0.0, seconds)
@@ -188,69 +198,178 @@ def generate_voice_and_fixed_subs(text, audio_path, srt_path):
     with open(srt_path, "w", encoding="utf-8") as f:
         f.write("\n".join(srt_blocks))
 
-# 5. 高成功率 AI 生圖（放大至 2K 並預留運鏡安全邊距）
-def download_valid_image(prompt_text, target_w, target_h, is_shorts, seed, save_path):
+def load_cjk_font(size):
+    font_candidates = [
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    ]
+    for path in font_candidates:
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size=size)
+            except Exception:
+                pass
+    return ImageFont.load_default()
+
+def fit_and_save_image(src_path, target_w, target_h, save_path):
+    with Image.open(src_path) as im:
+        im = im.convert("RGB")
+        src_w, src_h = im.size
+        if src_w < 200 or src_h < 200:
+            raise ValueError("圖片尺寸過小")
+        scale = max(target_w / src_w, target_h / src_h)
+        rw, rh = int(src_w * scale), int(src_h * scale)
+        im = im.resize((rw, rh), Image.LANCZOS)
+        left = max(0, (rw - target_w) // 2)
+        top = max(0, (rh - target_h) // 2)
+        im = im.crop((left, top, left + target_w, top + target_h))
+        im.save(save_path, "JPEG", quality=92)
+
+def fetch_wikimedia_image(keywords, save_path):
+    query = (keywords or "").strip()
+    if not query:
+        return False
+    params = {
+        "action": "query",
+        "format": "json",
+        "generator": "search",
+        "gsrnamespace": "6",
+        "gsrsearch": f"{query} filetype:bitmap",
+        "gsrlimit": "6",
+        "prop": "imageinfo",
+        "iiprop": "url|size",
+        "iiurlwidth": "1280",
+    }
+    resp = requests.get("[https://commons.wikimedia.org/w/api.php](https://commons.wikimedia.org/w/api.php)", params=params, headers=HTTP_HEADERS, timeout=20)
+    resp.raise_for_status()
+    pages = (resp.json().get("query") or {}).get("pages") or {}
+    candidates = []
+    for p in pages.values():
+        infos = p.get("imageinfo") or []
+        if not infos:
+            continue
+        info = infos[0]
+        url = info.get("thumburl") or info.get("url")
+        w = info.get("width", 0)
+        h = info.get("height", 0)
+        if url and w >= 600 and h >= 400 and not url.lower().endswith(".svg"):
+            candidates.append(url)
+    random.shuffle(candidates)
+    for url in candidates[:3]:
+        r = requests.get(url, headers=HTTP_HEADERS, timeout=25)
+        if r.status_code == 200 and "image" in r.headers.get("Content-Type", ""):
+            tmp_path = save_path + ".tmp"
+            with open(tmp_path, "wb") as f:
+                f.write(r.content)
+            return tmp_path
+    return False
+
+def fetch_pollinations_image(prompt_text, is_shorts, seed, save_path):
     req_w, req_h = (720, 1280) if is_shorts else (1280, 720)
-    base_host = "[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/)"
-    encoded = urllib.parse.quote(f"{prompt_text}, {STYLE_PROMPT}")
-    img_url = f"{base_host}{encoded}?width={req_w}&height={req_h}&seed={seed}&nologo=true"
+    short_prompt = " ".join((prompt_text or "").split()[:18])
+    encoded = urllib.parse.quote(f"{short_prompt}, {STYLE_PROMPT}")
+    img_url = f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width={req_w}&height={req_h}&seed={seed}&nologo=true"
+    for attempt in range(2):
+        time.sleep(2.0 * (attempt + 1))
+        resp = requests.get(img_url, headers=HTTP_HEADERS, timeout=35)
+        if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", ""):
+            tmp_path = save_path + ".tmp"
+            with open(tmp_path, "wb") as f:
+                f.write(resp.content)
+            return tmp_path
+    return False
 
-    for attempt in range(3):
-        try:
-            time.sleep(1.5)
-            resp = requests.get(img_url, timeout=45)
-            if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", ""):
-                with open(save_path, "wb") as f:
-                    f.write(resp.content)
-                with Image.open(save_path) as im:
-                    im_2k = im.convert("RGB").resize((target_w, target_h), Image.LANCZOS)
-                    im_2k.save(save_path, "JPEG", quality=95)
-                print(f"AI 場景圖下載成功（{target_w}x{target_h}）")
-                return
-        except Exception as e:
-            print(f"第 {attempt+1} 次生圖未成功 ({e})，重試中...")
+def build_script_card_fallback(narration, keywords, target_w, target_h, is_shorts, seed, save_path):
+    c1, c2 = PALETTE
+    img = Image.new("RGB", (target_w, target_h), c1)
+    draw = ImageDraw.Draw(img, "RGBA")
 
-    print("使用質感科技網格背景保底...")
-    img = Image.new("RGB", (target_w, target_h), color=(14, 19, 30))
-    draw = ImageDraw.Draw(img)
-    step = 120
-    for x in range(0, target_w, step):
-        draw.line([(x, 0), (x, target_h)], fill=(25, 36, 56), width=1)
-    for y in range(0, target_h, step):
-        draw.line([(0, y), (target_w, y)], fill=(25, 36, 56), width=1)
+    for y in range(target_h):
+        ratio = y / max(target_h - 1, 1)
+        r = int(c1[0] * (1 - ratio) + c2[0] * ratio * 0.45)
+        g = int(c1[1] * (1 - ratio) + c2[1] * ratio * 0.45)
+        b = int(c1[2] * (1 - ratio) + c2[2] * ratio * 0.45)
+        draw.line([(0, y), (target_w, y)], fill=(r, g, b))
+
     rng = random.Random(seed)
-    for _ in range(90):
-        px = rng.randint(0, target_w)
-        py = rng.randint(0, target_h)
-        pr = rng.randint(2, 6)
-        draw.ellipse([px - pr, py - pr, px + pr, py + pr], fill=(70, 130, 180))
-    img.save(save_path, "JPEG", quality=95)
+    for _ in range(6):
+        cx = rng.randint(int(target_w * 0.1), int(target_w * 0.9))
+        cy = rng.randint(int(target_h * 0.15), int(target_h * 0.8))
+        rad = rng.randint(int(min(target_w, target_h) * 0.15), int(min(target_w, target_h) * 0.35))
+        glow_col = (c2[0], c2[1], c2[2], 42)
+        draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], fill=glow_col)
 
-# 6. 視覺強化工具：電影暗角漸層遮罩 + 多向動態運鏡 + 進度條
+    headline = split_text_to_lines(narration, max_chars=12)[0]
+    kw_text = (keywords or CURRENT_NICHE.split("、")[0]).upper()
+
+    tag_font = load_cjk_font(42 if is_shorts else 36)
+    title_font = load_cjk_font(96 if is_shorts else 88)
+
+    box_w = int(target_w * 0.82)
+    box_h = int(target_h * (0.24 if is_shorts else 0.30))
+    bx0 = (target_w - box_w) // 2
+    by0 = (target_h - box_h) // 2 - int(target_h * 0.04)
+    draw.rounded_rectangle(
+        [bx0, by0, bx0 + box_w, by0 + box_h],
+        radius=28,
+        fill=(10, 14, 24, 185),
+        outline=(c2[0], c2[1], c2[2], 210),
+        width=4
+    )
+
+    draw.text((bx0 + 48, by0 + 36), kw_text[:40], font=tag_font, fill=(c2[0], min(255, c2[1] + 50), min(255, c2[2] + 50), 235))
+    draw.text((bx0 + 48, by0 + 110), headline[:14], font=title_font, fill=(255, 255, 255, 255))
+
+    img.save(save_path, "JPEG", quality=92)
+
+def download_valid_image(scene, target_w, target_h, is_shorts, seed, save_path):
+    keywords = scene.get("search_keywords", "")
+    prompt_text = scene.get("image_prompt", "")
+    narration = scene.get("narration", "")
+
+    try:
+        tmp_path = fetch_wikimedia_image(keywords, save_path)
+        if tmp_path:
+            fit_and_save_image(tmp_path, target_w, target_h, save_path)
+            os.remove(tmp_path)
+            print(f"Wikimedia 圖庫命中（{keywords}）")
+            return
+    except Exception as e:
+        print(f"Wikimedia 檢索略過: {e}")
+
+    try:
+        tmp_path = fetch_pollinations_image(prompt_text, is_shorts, seed, save_path)
+        if tmp_path:
+            fit_and_save_image(tmp_path, target_w, target_h, save_path)
+            os.remove(tmp_path)
+            print(f"AI 場景圖下載成功（{target_w}x{target_h}）")
+            return
+    except Exception as e:
+        print(f"Pollinations 略過: {e}")
+
+    print("使用台詞重點視覺卡保底...")
+    build_script_card_fallback(narration, keywords, target_w, target_h, is_shorts, seed, save_path)
+
 def create_cinema_overlay(width, height, is_shorts, out_path):
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
-
-    # 頂部微暗角
     top_h = int(height * 0.12)
     for y in range(top_h):
         alpha = int(95 * (1.0 - y / max(top_h, 1)))
         draw.line([(0, y), (width, y)], fill=(5, 8, 15, alpha))
-
-    # 底部字幕護眼漸層遮罩（讓白字高對比清晰、增加電影質感）
     bot_h = int(height * (0.28 if is_shorts else 0.24))
     start_y = height - bot_h
     for y in range(start_y, height):
         ratio = (y - start_y) / max(bot_h, 1)
         alpha = int(175 * (ratio ** 1.3))
         draw.line([(0, y), (width, y)], fill=(5, 8, 15, alpha))
-
     overlay.save(out_path, "PNG")
     return out_path
 
 def build_dynamic_scene_clip(img_path, dur, width, height, scene_idx, voice_clip):
     safe_dur = max(dur, 0.1)
-    # 預先放大 1.14 倍確保平移與縮放絕不露黑邊
     overscan = 1.14
     base_w = int(width * overscan)
     base_h = int(height * overscan)
@@ -269,42 +388,32 @@ def build_dynamic_scene_clip(img_path, dur, width, height, scene_idx, voice_clip
         return frame[y0:y0 + height, x0:x0 + width]
 
     if motion_mode == 0:
-        # 鏡頭 1：緩慢推進特寫 (Zoom In)
         clip = base_clip.resize(
             lambda t: (1.0 / overscan) + (1.0 - 1.0 / overscan) * min(1.0, max(0.0, t / safe_dur))
         ).crop(x_center=base_w / 2.0, y_center=base_h / 2.0, width=width, height=height)
     elif motion_mode == 1:
-        # 鏡頭 2：緩慢拉遠全景 (Zoom Out)
         clip = base_clip.resize(
             lambda t: 1.0 - (1.0 - 1.0 / overscan) * min(1.0, max(0.0, t / safe_dur))
         ).crop(x_center=base_w / 2.0, y_center=base_h / 2.0, width=width, height=height)
     elif motion_mode == 2:
-        # 鏡頭 3：從左向右平搖 (Pan Right)
         clip = base_clip.fl(lambda gf, t: _pan_frame(gf, t, to_right=True))
     else:
-        # 鏡頭 4：從右向左平搖 (Pan Left)
         clip = base_clip.fl(lambda gf, t: _pan_frame(gf, t, to_right=False))
 
     return clip.set_audio(voice_clip)
 
-# 7. 建立 YouTube API 連線
-import httplib2
-
-if "https" not in httplib2.SCHEME_TO_CONNECTION and hasattr(
-    httplib2, "HTTPSConnectionWithTimeout"
-):
-  httplib2.SCHEME_TO_CONNECTION["https"] = httplib2.HTTPSConnectionWithTimeout
+if "https" not in httplib2.SCHEME_TO_CONNECTION and hasattr(httplib2, "HTTPSConnectionWithTimeout"):
+    httplib2.SCHEME_TO_CONNECTION["https"] = httplib2.HTTPSConnectionWithTimeout
 
 creds = Credentials(
     token=None,
     refresh_token=os.environ["YT_REFRESH_TOKEN"],
-    token_uri="https://oauth2.googleapis.com/token",
+    token_uri="[https://oauth2.googleapis.com/token](https://oauth2.googleapis.com/token)",
     client_id=os.environ["YT_CLIENT_ID"],
-    client_secret=os.environ["YT_CLIENT_SECRET"],
+    client_secret=os.environ["YT_CLIENT_SECRET"]
 )
 youtube = build("youtube", "v3", credentials=creds)
 
-# 8. 核心產片與上傳函式（2K 60fps + 動態運鏡 + 轉場 + 電影遮罩 + 進度條）
 def build_and_upload(mode_name, video_data, is_shorts):
     print(f"=== 開始製作 [{mode_name}]：{video_data['title']} ===")
     width, height = (1440, 2560) if is_shorts else (2560, 1440)
@@ -324,7 +433,6 @@ def build_and_upload(mode_name, video_data, is_shorts):
         voice_clip = AudioFileClip(audio_path)
         dur = voice_clip.duration
 
-        # 轉場重疊時間補償，確保字幕與旁白完全同步不偏移
         effective_overlap = fade_dur if idx > 0 else 0.0
         clip_start_time = max(0.0, time_offset - effective_overlap)
 
@@ -343,7 +451,7 @@ def build_and_upload(mode_name, video_data, is_shorts):
         time_offset = clip_start_time + dur
 
         seed_offset = 500 if is_shorts else 100
-        download_valid_image(scene["image_prompt"], width, height, is_shorts, idx + seed_offset, img_path)
+        download_valid_image(scene, width, height, is_shorts, idx + seed_offset, img_path)
 
         scene_clip = build_dynamic_scene_clip(img_path, dur, width, height, idx, voice_clip)
         if idx > 0 and dur > fade_dur * 2:
@@ -362,7 +470,6 @@ def build_and_upload(mode_name, video_data, is_shorts):
     merged_video = concatenate_videoclips(video_clips, method="compose", padding=-fade_dur)
     total_dur = max(merged_video.duration, 0.1)
 
-    # 疊加電影感暗角遮罩與動態時間進度條
     create_cinema_overlay(width, height, is_shorts, overlay_png)
     overlay_clip = ImageClip(overlay_png).set_duration(total_dur)
 
@@ -406,7 +513,6 @@ def build_and_upload(mode_name, video_data, is_shorts):
         threads=4
     )
 
-    # 字幕精準固定在畫面正下方安全區
     font_size = 18 if is_shorts else 20
     margin_v = 55 if is_shorts else 22
     subtitle_style = (
@@ -441,13 +547,11 @@ def build_and_upload(mode_name, video_data, is_shorts):
     print(f"=== [{mode_name}] 上傳成功！影片 ID: {res['id']} ===")
     return res["id"]
 
-# 9. 依序產出「完整長影片」與「精華 Shorts」
 long_id = build_and_upload("long", all_data["long_video"], is_shorts=False)
 yt_watch = "[https://www.youtube.com/watch?v=](https://www.youtube.com/watch?v=)"
 all_data["shorts_video"]["description"] += f"\n\n完整版深度解析請看：{yt_watch}{long_id}"
 build_and_upload("shorts", all_data["shorts_video"], is_shorts=True)
 
-# 10. 更新歷史紀錄避免未來重複
 with open(history_file, "a", encoding="utf-8") as f:
     f.write(f"- {all_data['topic_summary']}\n")
 
