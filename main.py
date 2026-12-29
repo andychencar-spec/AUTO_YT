@@ -2,6 +2,7 @@ import os
 import re
 import json
 import time
+import math
 import random
 import asyncio
 import datetime
@@ -10,7 +11,7 @@ import urllib.parse
 import requests
 import edge_tts
 from gtts import gTTS
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 from google import genai
 from moviepy.editor import (
     ImageClip, AudioFileClip, CompositeAudioClip, CompositeVideoClip,
@@ -259,10 +260,10 @@ def fetch_wikimedia_image(keywords, save_path):
         "generator": "search",
         "gsrnamespace": "6",
         "gsrsearch": f"{query} filetype:bitmap",
-        "gsrlimit": "5",
+        "gsrlimit": "6",
         "prop": "imageinfo",
         "iiprop": "url|size",
-        "iiurlwidth": "1280",
+        "iiurlwidth": "1920",
     }
     try:
         resp = requests.get("[https://commons.wikimedia.org/w/api.php](https://commons.wikimedia.org/w/api.php)", params=params, headers=HTTP_HEADERS, timeout=15)
@@ -277,7 +278,7 @@ def fetch_wikimedia_image(keywords, save_path):
             url = info.get("thumburl") or info.get("url")
             w = info.get("width", 0)
             h = info.get("height", 0)
-            if url and w >= 500 and h >= 350 and not url.lower().endswith(".svg"):
+            if url and w >= 600 and h >= 400 and not url.lower().endswith(".svg"):
                 candidates.append(url)
         random.shuffle(candidates)
         for url in candidates[:2]:
@@ -292,17 +293,14 @@ def fetch_wikimedia_image(keywords, save_path):
     return False
 
 def fetch_pollinations_image(prompt_text, is_shorts, seed, save_path):
-    req_w, req_h = (720, 1280) if is_shorts else (1280, 720)
+    req_w, req_h = (1080, 1920) if is_shorts else (1920, 1080)
     clean_p = re.sub(r"[^\w\s,.-]", "", prompt_text or "")
-    short_prompt = " ".join(clean_p.split()[:22])
-    full_p = f"{short_prompt}, {STYLE_PROMPT}"
-    encoded = urllib.parse.quote(full_p)
-    
-    # 輪詢多個 Pollinations 生圖變體端點以防單點限流
+    short_prompt = " ".join(clean_p.split()[:20])
+    encoded = urllib.parse.quote(f"{short_prompt}, {STYLE_PROMPT}")
+
     urls = [
         f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width={req_w}&height={req_h}&seed={seed}&nologo=true",
-        f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width={req_w}&height={req_h}&seed={seed+100}&nologo=true&enhance=true",
-        f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width={req_w}&height={req_h}&seed={seed+200}&nologo=true&model=flux"
+        f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width={req_w}&height={req_h}&seed={seed+101}&nologo=true&model=flux",
     ]
     for url in urls:
         try:
@@ -317,14 +315,13 @@ def fetch_pollinations_image(prompt_text, is_shorts, seed, save_path):
             print(f"Pollinations 端點失敗: {e}")
     return False
 
-def fetch_picsum_scenic_image(keywords, target_w, target_h, seed, save_path):
-    # 最後一道保底線上實景圖庫（免 Key，100% 響應）
-    req_w, req_h = (720, 1280) if target_w < target_h else (1280, 720)
-    # 依種子隨機取得固定高畫質自然、科技或商業隨機精選圖片，拒絕任何空白
-    url = f"[https://picsum.photos/id/](https://picsum.photos/id/){10 + (seed % 1000)}/{req_w}/{req_h}"
+def fetch_picsum_seeded_image(keywords, is_shorts, seed, save_path):
+    req_w, req_h = (1080, 1920) if is_shorts else (1920, 1080)
+    slug = re.sub(r"[^a-z0-9]+", "-", (keywords or "scene").lower()).strip("-") or "scene"
+    url = f"[https://picsum.photos/seed/](https://picsum.photos/seed/){slug}-{seed}/{req_w}/{req_h}"
     try:
-        resp = requests.get(url, headers=HTTP_HEADERS, timeout=15)
-        if resp.status_code == 200:
+        resp = requests.get(url, headers=HTTP_HEADERS, timeout=15, allow_redirects=True)
+        if resp.status_code == 200 and len(resp.content) > 5000:
             tmp_path = save_path + ".tmp"
             with open(tmp_path, "wb") as f:
                 f.write(resp.content)
@@ -333,61 +330,69 @@ def fetch_picsum_scenic_image(keywords, target_w, target_h, seed, save_path):
         print(f"Picsum 備援失敗: {e}")
     return False
 
+def build_clean_procedural_visual(target_w, target_h, seed, save_path):
+    """無本機素材且線上全滅時的純視覺底圖（零文字、零方框、帶光暈與幾何波紋）"""
+    c1, c2 = PALETTE
+    img = Image.new("RGB", (target_w, target_h), c1)
+    draw = ImageDraw.Draw(img, "RGBA")
+
+    # 對角／垂直雙色漸層
+    for y in range(target_h):
+        ratio = y / max(target_h - 1, 1)
+        r = int(c1[0] * (1 - ratio) + c2[0] * ratio * 0.42)
+        g = int(c1[1] * (1 - ratio) + c2[1] * ratio * 0.42)
+        b = int(c1[2] * (1 - ratio) + c2[2] * ratio * 0.42)
+        draw.line([(0, y), (target_w, y)], fill=(r, g, b))
+
+    rng = random.Random(seed)
+    # 柔和光暈層
+    for _ in range(9):
+        cx = rng.randint(int(target_w * 0.05), int(target_w * 0.95))
+        cy = rng.randint(int(target_h * 0.10), int(target_h * 0.90))
+        rad = rng.randint(int(min(target_w, target_h) * 0.16), int(min(target_w, target_h) * 0.42))
+        draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], fill=(c2[0], c2[1], c2[2], 28))
+
+    # 細緻幾何波紋與同心弧線（無任何文字/方框）
+    for k in range(3):
+        phase = rng.uniform(0, math.tau)
+        amp = rng.randint(24, 68)
+        freq = rng.uniform(0.004, 0.01)
+        y_base = int(target_h * rng.uniform(0.25, 0.78))
+        pts = []
+        for x in range(0, target_w + 24, 24):
+            y = y_base + math.sin(x * freq + phase) * amp
+            pts.append((x, y))
+        if len(pts) >= 2:
+            draw.line(pts, fill=(min(255, c2[0] + 40), min(255, c2[1] + 40), min(255, c2[2] + 40), 48), width=3)
+
+    img.save(save_path, "JPEG", quality=92)
+
 def download_valid_image(scene, target_w, target_h, is_shorts, seed, save_path):
     keywords = scene.get("search_keywords", "")
     prompt_text = scene.get("image_prompt", "")
 
-    # 1. 優先嘗試 Wikimedia 實景檢索
-    tmp_path = fetch_wikimedia_image(keywords, save_path)
-    if tmp_path:
+    for source_name, fetcher in [
+        ("Wikimedia", lambda: fetch_wikimedia_image(keywords, save_path)),
+        ("Pollinations", lambda: fetch_pollinations_image(prompt_text, is_shorts, seed, save_path)),
+        ("Picsum", lambda: fetch_picsum_seeded_image(keywords, is_shorts, seed, save_path)),
+    ]:
         try:
-            fit_and_save_image(tmp_path, target_w, target_h, save_path)
-            os.remove(tmp_path)
-            print(f"【成功】Wikimedia 命中圖庫: {keywords}")
-            return
+            tmp_path = fetcher()
+            if tmp_path:
+                fit_and_save_image(tmp_path, target_w, target_h, save_path)
+                os.remove(tmp_path)
+                print(f"【成功】{source_name} 影像就緒 (seed={seed})")
+                return
         except Exception as e:
-            print(f"Wikimedia 處理失敗: {e}")
+            if os.path.exists(save_path + ".tmp"):
+                try:
+                    os.remove(save_path + ".tmp")
+                except OSError:
+                    pass
+            print(f"【略過】{source_name}: {e}")
 
-    # 2. 次要嘗試 Pollinations AI 生圖
-    tmp_path = fetch_pollinations_image(prompt_text, is_shorts, seed, save_path)
-    if tmp_path:
-        try:
-            fit_and_save_image(tmp_path, target_w, target_h, save_path)
-            os.remove(tmp_path)
-            print(f"【成功】Pollinations AI 產圖成功 (seed={seed})")
-            return
-        except Exception as e:
-            print(f"Pollinations 處理失敗: {e}")
-
-    # 3. 三重備援：Picsum 實景精選攝影圖庫（確保 100% 有真實場景圖）
-    tmp_path = fetch_picsum_scenic_image(keywords, target_w, target_h, seed, save_path)
-    if tmp_path:
-        try:
-            fit_and_save_image(tmp_path, target_w, target_h, save_path)
-            os.remove(tmp_path)
-            print(f"【備援成功】Picsum 精選實景圖成功載入 (seed={seed})")
-            return
-        except Exception as e:
-            print(f"Picsum 處理失敗: {e}")
-
-    # 4. 極端底牌：若連線全斷，生成純流光漸層底圖（無任何文字與醜方框）
-    print("【警告】所有外部圖源失效，生成無字暗色流光背景")
-    c1, c2 = PALETTE
-    img = Image.new("RGB", (target_w, target_h), c1)
-    draw = ImageDraw.Draw(img, "RGBA")
-    for y in range(target_h):
-        ratio = y / max(target_h - 1, 1)
-        r = int(c1[0] * (1 - ratio) + c2[0] * ratio * 0.4)
-        g = int(c1[1] * (1 - ratio) + c2[1] * ratio * 0.4)
-        b = int(c1[2] * (1 - ratio) + c2[2] * ratio * 0.4)
-        draw.line([(0, y), (target_w, y)], fill=(r, g, b))
-    rng = random.Random(seed)
-    for _ in range(8):
-        cx = rng.randint(0, target_w)
-        cy = rng.randint(0, target_h)
-        rad = rng.randint(int(min(target_w, target_h) * 0.15), int(min(target_w, target_h) * 0.35))
-        draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], fill=(c2[0], c2[1], c2[2], 30))
-    img.save(save_path, "JPEG", quality=92)
+    print("【保底】使用無字幾何光影底圖")
+    build_clean_procedural_visual(target_w, target_h, seed, save_path)
 
 def create_cinema_overlay(width, height, is_shorts, out_path):
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
@@ -442,7 +447,7 @@ def build_dynamic_scene_clip(img_path, dur, width, height, scene_idx, voice_clip
 def build_and_upload(mode_name, video_data, is_shorts):
     global youtube
     print(f"=== 開始製作 [{mode_name}]：{video_data['title']} ===")
-    width, height = (1440, 2560) if is_shorts else (2560, 1440)
+    width, height = (1080, 1920) if is_shorts else (1920, 1080)
     video_clips = []
     full_srt_lines = []
     time_offset = 0.0
@@ -531,10 +536,10 @@ def build_and_upload(mode_name, video_data, is_shorts):
 
     final_visual.write_videofile(
         raw_mp4,
-        fps=60,
+        fps=30,
         codec="libx264",
         audio_codec="aac",
-        bitrate="16000k",
+        bitrate="8000k",
         preset="veryfast",
         threads=4
     )
@@ -550,7 +555,7 @@ def build_and_upload(mode_name, video_data, is_shorts):
     cmd = [
         "ffmpeg", "-y", "-i", raw_mp4,
         "-vf", f"subtitles={srt_file}:force_style='{subtitle_style}'",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
         "-c:a", "copy", final_mp4
     ]
     subprocess.run(cmd, check=True)
