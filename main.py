@@ -64,6 +64,22 @@ HTTP_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 }
 
+TYPO_REPLACEMENTS = {
+    "最大的書家": "最大的輸家",
+    "這常競爭": "這場競爭",
+    "孤職": "估值",
+    "對手套權": "對手全",
+    "好照頭": "好兆頭",
+    "往不": "往往不",
+}
+
+def clean_narration_text(text: str) -> str:
+    cleaned = (text or "").strip()
+    for wrong, right in TYPO_REPLACEMENTS.items():
+        cleaned = cleaned.replace(wrong, right)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return cleaned
+
 def _clean_secret(name, fallback=""):
     val = os.environ.get(name, fallback) or fallback
     return val.strip().strip('"').strip("'").strip("[]").strip()
@@ -115,6 +131,17 @@ if os.path.exists(history_file):
         past_topics = f.read().strip()
 
 client = genai.Client(api_key=_clean_secret("GEMINI_API_KEY"))
+
+# 偵測可用生圖模型（若無則自動跳過該層）
+AVAILABLE_IMAGE_MODELS = []
+try:
+    for m in client.models.list():
+        name = (m.name or "").lower()
+        if "imagen" in name or ("image" in name and "flash" in name):
+            AVAILABLE_IMAGE_MODELS.append(m.name)
+    print(f"偵測到可用影像模型：{AVAILABLE_IMAGE_MODELS}")
+except Exception as e:
+    print(f"查詢影像模型略過：{e}")
 
 prompt = f"""
 你是一位專業的知識型 YouTube 頻道編劇，本集負責的專屬主題領域為：【{CURRENT_NICHE}】。
@@ -209,6 +236,7 @@ async def try_edge_tts(text, audio_path):
     await communicate.save(audio_path)
 
 def generate_voice_and_fixed_subs(text, audio_path, srt_path):
+    text = clean_narration_text(text)
     success = False
     for attempt in range(2):
         try:
@@ -245,10 +273,12 @@ def generate_voice_and_fixed_subs(text, audio_path, srt_path):
 
 def fit_and_save_image(src_path, target_w, target_h, save_path):
     with Image.open(src_path) as im:
+        im.verify()
+    with Image.open(src_path) as im:
         im = im.convert("RGB")
         src_w, src_h = im.size
         if src_w < 200 or src_h < 200:
-            raise ValueError("圖片尺寸過小")
+            raise ValueError(f"圖片尺寸過小: {src_w}x{src_h}")
         scale = max(target_w / src_w, target_h / src_h)
         rw, rh = int(src_w * scale), int(src_h * scale)
         im = im.resize((rw, rh), Image.LANCZOS)
@@ -257,11 +287,62 @@ def fit_and_save_image(src_path, target_w, target_h, save_path):
         im = im.crop((left, top, left + target_w, top + target_h))
         im.save(save_path, "JPEG", quality=92)
 
+GEMINI_IMG_CACHE = {}
+GEMINI_IMG_CALLS = 0
+MAX_GEMINI_IMG_CALLS = 8
+
+def fetch_gemini_image(prompt_text, is_shorts, seed, save_path):
+    global GEMINI_IMG_CALLS
+    if not AVAILABLE_IMAGE_MODELS or GEMINI_IMG_CALLS >= MAX_GEMINI_IMG_CALLS:
+        return False
+    cache_key = f"{is_shorts}:{seed % 6}"
+    if cache_key in GEMINI_IMG_CACHE and os.path.exists(GEMINI_IMG_CACHE[cache_key]):
+        return GEMINI_IMG_CACHE[cache_key]
+
+    clean_p = re.sub(r"[^\w\s,.-]", "", prompt_text or "")
+    full_prompt = f"{clean_p}, {STYLE_PROMPT}, no text, no watermark"
+    aspect = "9:16" if is_shorts else "16:9"
+
+    for model_name in AVAILABLE_IMAGE_MODELS[:2]:
+        try:
+            GEMINI_IMG_CALLS += 1
+            if "imagen" in model_name.lower():
+                res = client.models.generate_images(
+                    model=model_name,
+                    prompt=full_prompt,
+                    config={"number_of_images": 1, "aspect_ratio": aspect},
+                )
+                imgs = getattr(res, "generated_images", None) or []
+                if imgs and getattr(imgs[0], "image", None) and getattr(imgs[0].image, "image_bytes", None):
+                    tmp_path = save_path + ".gem.png"
+                    with open(tmp_path, "wb") as f:
+                        f.write(imgs[0].image.image_bytes)
+                    GEMINI_IMG_CACHE[cache_key] = tmp_path
+                    return tmp_path
+            else:
+                res = client.models.generate_content(
+                    model=model_name,
+                    contents=full_prompt,
+                )
+                candidates = getattr(res, "candidates", None) or []
+                for cand in candidates:
+                    content = getattr(cand, "content", None)
+                    for part in getattr(content, "parts", None) or []:
+                        inline = getattr(part, "inline_data", None)
+                        if inline and getattr(inline, "data", None):
+                            tmp_path = save_path + ".gem.png"
+                            with open(tmp_path, "wb") as f:
+                                f.write(inline.data)
+                            GEMINI_IMG_CACHE[cache_key] = tmp_path
+                            return tmp_path
+        except Exception as e:
+            print(f"Gemini 生圖 ({model_name}) 略過: {e}")
+    return False
+
 def fetch_wikimedia_image(keywords, save_path):
-    query = (keywords or "").strip()
+    query = " ".join((keywords or "").split()[:2]).strip()
     if not query:
         return False
-    api_url = _clean_url("[https://commons.wikimedia.org/w/api.php](https://commons.wikimedia.org/w/api.php)")
     params = {
         "action": "query",
         "format": "json",
@@ -273,48 +354,45 @@ def fetch_wikimedia_image(keywords, save_path):
         "iiprop": "url|size",
         "iiurlwidth": "1920",
     }
-    try:
-        resp = requests.get(api_url, params=params, headers=HTTP_HEADERS, timeout=15)
-        resp.raise_for_status()
-        pages = (resp.json().get("query") or {}).get("pages") or {}
-        candidates = []
-        for p in pages.values():
-            infos = p.get("imageinfo") or []
-            if not infos:
-                continue
-            info = infos[0]
-            url = _clean_url(info.get("thumburl") or info.get("url") or "")
-            w = info.get("width", 0)
-            h = info.get("height", 0)
-            if url and w >= 600 and h >= 400 and not url.lower().endswith(".svg"):
-                candidates.append(url)
-        random.shuffle(candidates)
-        for url in candidates[:2]:
-            r = requests.get(url, headers=HTTP_HEADERS, timeout=15)
-            if r.status_code == 200 and "image" in r.headers.get("Content-Type", ""):
-                tmp_path = save_path + ".tmp"
-                with open(tmp_path, "wb") as f:
-                    f.write(r.content)
-                return tmp_path
-    except Exception as e:
-        print(f"Wikimedia 請求異常: {e}")
+    resp = requests.get("[https://commons.wikimedia.org/w/api.php](https://commons.wikimedia.org/w/api.php)", params=params, headers=HTTP_HEADERS, timeout=15)
+    resp.raise_for_status()
+    pages = (resp.json().get("query") or {}).get("pages") or {}
+    candidates = []
+    for p in pages.values():
+        infos = p.get("imageinfo") or []
+        if not infos:
+            continue
+        info = infos[0]
+        url = _clean_url(info.get("thumburl") or info.get("url") or "")
+        w = info.get("width", 0)
+        h = info.get("height", 0)
+        if url and w >= 600 and h >= 400 and not url.lower().endswith(".svg"):
+            candidates.append(url)
+    random.shuffle(candidates)
+    for url in candidates[:2]:
+        r = requests.get(url, headers=HTTP_HEADERS, timeout=15)
+        if r.status_code == 200 and "image" in r.headers.get("Content-Type", "") and len(r.content) > 5000:
+            tmp_path = save_path + ".tmp"
+            with open(tmp_path, "wb") as f:
+                f.write(r.content)
+            return tmp_path
     return False
 
 def fetch_pollinations_image(prompt_text, is_shorts, seed, save_path):
     req_w, req_h = (1080, 1920) if is_shorts else (1920, 1080)
     clean_p = re.sub(r"[^\w\s,.-]", "", prompt_text or "")
-    short_prompt = " ".join(clean_p.split()[:20])
+    short_prompt = " ".join(clean_p.split()[:14])
     encoded = urllib.parse.quote(f"{short_prompt}, {STYLE_PROMPT}")
 
     urls = [
-        _clean_url(f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width={req_w}&height={req_h}&seed={seed}&nologo=true"),
-        _clean_url(f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width={req_w}&height={req_h}&seed={seed+101}&nologo=true&model=flux"),
+        f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width={req_w}&height={req_h}&seed={seed}&nologo=true",
+        f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width={req_w}&height={req_h}&seed={seed+101}&nologo=true&model=flux",
     ]
     for url in urls:
         try:
             time.sleep(1.5)
             resp = requests.get(url, headers=HTTP_HEADERS, timeout=25)
-            if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", ""):
+            if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", "") and len(resp.content) > 5000:
                 tmp_path = save_path + ".tmp"
                 with open(tmp_path, "wb") as f:
                     f.write(resp.content)
@@ -326,20 +404,16 @@ def fetch_pollinations_image(prompt_text, is_shorts, seed, save_path):
 def fetch_picsum_seeded_image(keywords, is_shorts, seed, save_path):
     req_w, req_h = (1080, 1920) if is_shorts else (1920, 1080)
     slug = re.sub(r"[^a-z0-9]+", "-", (keywords or "scene").lower()).strip("-") or "scene"
-    url = _clean_url(f"[https://picsum.photos/seed/](https://picsum.photos/seed/){slug}-{seed}/{req_w}/{req_h}")
-    try:
-        resp = requests.get(url, headers=HTTP_HEADERS, timeout=15, allow_redirects=True)
-        if resp.status_code == 200 and len(resp.content) > 5000:
-            tmp_path = save_path + ".tmp"
-            with open(tmp_path, "wb") as f:
-                f.write(resp.content)
-            return tmp_path
-    except Exception as e:
-        print(f"Picsum 備援失敗: {e}")
+    url = f"[https://picsum.photos/seed/](https://picsum.photos/seed/){slug}-{seed}/{req_w}/{req_h}"
+    resp = requests.get(url, headers=HTTP_HEADERS, timeout=15, allow_redirects=True)
+    if resp.status_code == 200 and "image" in resp.headers.get("Content-Type", "") and len(resp.content) > 5000:
+        tmp_path = save_path + ".tmp"
+        with open(tmp_path, "wb") as f:
+            f.write(resp.content)
+        return tmp_path
     return False
 
 def build_clean_procedural_visual(target_w, target_h, seed, save_path):
-    """無本機素材且線上全滅時的純視覺底圖（零文字、零方框、帶光暈與幾何波紋）"""
     c1, c2 = PALETTE
     img = Image.new("RGB", (target_w, target_h), c1)
     draw = ImageDraw.Draw(img, "RGBA")
@@ -376,24 +450,30 @@ def download_valid_image(scene, target_w, target_h, is_shorts, seed, save_path):
     keywords = scene.get("search_keywords", "")
     prompt_text = scene.get("image_prompt", "")
 
-    for source_name, fetcher in [
+    sources = [
+        ("Gemini", lambda: fetch_gemini_image(prompt_text, is_shorts, seed, save_path)),
         ("Wikimedia", lambda: fetch_wikimedia_image(keywords, save_path)),
         ("Pollinations", lambda: fetch_pollinations_image(prompt_text, is_shorts, seed, save_path)),
         ("Picsum", lambda: fetch_picsum_seeded_image(keywords, is_shorts, seed, save_path)),
-    ]:
+    ]
+
+    for source_name, fetcher in sources:
         try:
             tmp_path = fetcher()
             if tmp_path:
                 fit_and_save_image(tmp_path, target_w, target_h, save_path)
-                os.remove(tmp_path)
+                if tmp_path.endswith(".tmp") and os.path.exists(tmp_path):
+                    os.remove(tmp_path)
                 print(f"【成功】{source_name} 影像就緒 (seed={seed})")
                 return
         except Exception as e:
-            if os.path.exists(save_path + ".tmp"):
-                try:
-                    os.remove(save_path + ".tmp")
-                except OSError:
-                    pass
+            for suffix in (".tmp", ".gem.png"):
+                p = save_path + suffix
+                if os.path.exists(p) and p not in GEMINI_IMG_CACHE.values():
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
             print(f"【略過】{source_name}: {e}")
 
     print("【保底】使用無字幾何光影底圖")
