@@ -68,6 +68,13 @@ def _clean_secret(name, fallback=""):
     val = os.environ.get(name, fallback) or fallback
     return val.strip().strip('"').strip("'").strip("[]").strip()
 
+def _clean_url(url: str) -> str:
+    url = (url or "").strip()
+    m = re.match(r"^\[([^\]]+)\]\((https?://[^)]+)\)$", url)
+    if m:
+        return m.group(2).strip()
+    return url.lstrip("[").split("]")[0].strip()
+
 def build_youtube_client():
     client_id = _clean_secret("YT_CLIENT_ID")
     client_secret = _clean_secret("YT_CLIENT_SECRET")
@@ -254,6 +261,7 @@ def fetch_wikimedia_image(keywords, save_path):
     query = (keywords or "").strip()
     if not query:
         return False
+    api_url = _clean_url("[https://commons.wikimedia.org/w/api.php](https://commons.wikimedia.org/w/api.php)")
     params = {
         "action": "query",
         "format": "json",
@@ -266,7 +274,7 @@ def fetch_wikimedia_image(keywords, save_path):
         "iiurlwidth": "1920",
     }
     try:
-        resp = requests.get("[https://commons.wikimedia.org/w/api.php](https://commons.wikimedia.org/w/api.php)", params=params, headers=HTTP_HEADERS, timeout=15)
+        resp = requests.get(api_url, params=params, headers=HTTP_HEADERS, timeout=15)
         resp.raise_for_status()
         pages = (resp.json().get("query") or {}).get("pages") or {}
         candidates = []
@@ -275,7 +283,7 @@ def fetch_wikimedia_image(keywords, save_path):
             if not infos:
                 continue
             info = infos[0]
-            url = info.get("thumburl") or info.get("url")
+            url = _clean_url(info.get("thumburl") or info.get("url") or "")
             w = info.get("width", 0)
             h = info.get("height", 0)
             if url and w >= 600 and h >= 400 and not url.lower().endswith(".svg"):
@@ -299,8 +307,8 @@ def fetch_pollinations_image(prompt_text, is_shorts, seed, save_path):
     encoded = urllib.parse.quote(f"{short_prompt}, {STYLE_PROMPT}")
 
     urls = [
-        f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width={req_w}&height={req_h}&seed={seed}&nologo=true",
-        f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width={req_w}&height={req_h}&seed={seed+101}&nologo=true&model=flux",
+        _clean_url(f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width={req_w}&height={req_h}&seed={seed}&nologo=true"),
+        _clean_url(f"[https://image.pollinations.ai/prompt/](https://image.pollinations.ai/prompt/){encoded}?width={req_w}&height={req_h}&seed={seed+101}&nologo=true&model=flux"),
     ]
     for url in urls:
         try:
@@ -318,7 +326,7 @@ def fetch_pollinations_image(prompt_text, is_shorts, seed, save_path):
 def fetch_picsum_seeded_image(keywords, is_shorts, seed, save_path):
     req_w, req_h = (1080, 1920) if is_shorts else (1920, 1080)
     slug = re.sub(r"[^a-z0-9]+", "-", (keywords or "scene").lower()).strip("-") or "scene"
-    url = f"[https://picsum.photos/seed/](https://picsum.photos/seed/){slug}-{seed}/{req_w}/{req_h}"
+    url = _clean_url(f"[https://picsum.photos/seed/](https://picsum.photos/seed/){slug}-{seed}/{req_w}/{req_h}")
     try:
         resp = requests.get(url, headers=HTTP_HEADERS, timeout=15, allow_redirects=True)
         if resp.status_code == 200 and len(resp.content) > 5000:
@@ -336,7 +344,6 @@ def build_clean_procedural_visual(target_w, target_h, seed, save_path):
     img = Image.new("RGB", (target_w, target_h), c1)
     draw = ImageDraw.Draw(img, "RGBA")
 
-    # 對角／垂直雙色漸層
     for y in range(target_h):
         ratio = y / max(target_h - 1, 1)
         r = int(c1[0] * (1 - ratio) + c2[0] * ratio * 0.42)
@@ -345,15 +352,13 @@ def build_clean_procedural_visual(target_w, target_h, seed, save_path):
         draw.line([(0, y), (target_w, y)], fill=(r, g, b))
 
     rng = random.Random(seed)
-    # 柔和光暈層
     for _ in range(9):
         cx = rng.randint(int(target_w * 0.05), int(target_w * 0.95))
         cy = rng.randint(int(target_h * 0.10), int(target_h * 0.90))
         rad = rng.randint(int(min(target_w, target_h) * 0.16), int(min(target_w, target_h) * 0.42))
         draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], fill=(c2[0], c2[1], c2[2], 28))
 
-    # 細緻幾何波紋與同心弧線（無任何文字/方框）
-    for k in range(3):
+    for _ in range(3):
         phase = rng.uniform(0, math.tau)
         amp = rng.randint(24, 68)
         freq = rng.uniform(0.004, 0.01)
@@ -588,7 +593,7 @@ def build_and_upload(mode_name, video_data, is_shorts):
     raise last_err
 
 long_id = build_and_upload("long", all_data["long_video"], is_shorts=False)
-yt_watch = "[https://www.youtube.com/watch?v=](https://www.youtube.com/watch?v=)"
+yt_watch = _clean_url("[https://www.youtube.com/watch?v=](https://www.youtube.com/watch?v=)")
 all_data["shorts_video"]["description"] += f"\n\n完整版深度解析請看：{yt_watch}{long_id}"
 build_and_upload("shorts", all_data["shorts_video"], is_shorts=True)
 
